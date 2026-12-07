@@ -72,6 +72,7 @@ Local desktop interface built with **Electron**, strict IPC isolation, and zero 
 ```text
 Prometheus/
 ├── LICENSE                         # MIT License
+├── THIRD_PARTY_LICENSES.md         # Upstream llama.cpp & PrismML attributions
 ├── README.md                       # Main documentation and audited metrics
 ├── prometheus.py                   # Adaptive CLI (probe / launch / eval / desktop)
 ├── common/                         # Shared C++ runtime utilities
@@ -149,6 +150,8 @@ npm --prefix desktop test
 ## 7. License
 
 Distributed under the **MIT** License. See [LICENSE](LICENSE) for details.
+
+`common/common.cpp` is derived from [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) (`Copyright (c) 2023-2026 The ggml authors`, MIT License), and Branch A patches target PrismML's `llama.cpp` fork (`origin/prism`). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full upstream copyright notices and license terms.
 
 ---
 

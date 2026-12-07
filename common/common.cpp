@@ -1,3 +1,7 @@
+// Derived from ggml-org/llama.cpp (common/common.cpp), modified for Prometheus io_uring integration.
+// Original work: Copyright (c) 2023-2026 The ggml authors (MIT License).
+// See THIRD_PARTY_LICENSES.md for the full upstream license notice.
+
 #include "ggml.h"
 #include "gguf.h"
 
