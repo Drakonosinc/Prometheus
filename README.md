@@ -138,3 +138,9 @@ npm --prefix desktop test
 ## 7. Licencia
 
 Distribuido bajo la licencia **MIT**. Consulta el archivo [LICENSE](LICENSE) para más detalles.
+
+---
+
+## 8. Autor
+
+Desarrollado por [Drakonosinc](https://github.com/Drakonosinc)
