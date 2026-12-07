@@ -1,0 +1,42 @@
+diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
+--- a/src/llama-memory-recurrent.cpp
++++ b/src/llama-memory-recurrent.cpp
+@@ -77,9 +77,13 @@
+     // of a qwen35 model whose recurrent layers all run on SYCL; anything else silently keeps the snapshot path.
+     // Decided before the tensors are created: in replay mode S gets only planes 0 (base) and 1 (record banks), so
+     // planes 2..n_rs_seq are not allocated. The snapshot path keeps the full (1 + n_rs_seq)-plane layout.
++    // Prometheus A4b opt-in: LLAMA_GDN_REPLAY_CPU=1 enables the already-implemented CPU replay kernel
++    // (ggml_compute_forward_gated_delta_net_replay_f32 in ggml-cpu/ops.cpp) for single-sequence CPU runs.
+     {
+         const char * env = getenv("LLAMA_GDN_REPLAY");
+-        bool on = !(env && atoi(env) == 0) && n_rs_seq > 0 && n_seq_max == 1 && mem_size == 1 && offload &&
++        const char * env_cpu = getenv("LLAMA_GDN_REPLAY_CPU");
++        const bool allow_cpu = env_cpu && atoi(env_cpu) != 0;
++        bool on = !(env && atoi(env) == 0) && n_rs_seq > 0 && n_seq_max == 1 && mem_size == 1 && (offload || allow_cpu) &&
+                   model.arch == LLM_ARCH_QWEN35 && type_s == GGML_TYPE_F32 &&
+                   getenv("GGML_SYCL_GDN_CHUNKED") == nullptr; // the opt-in chunked prefill has no replay variant
+         const uint32_t S = hparams.ssm_d_state;
+@@ -94,15 +98,20 @@
+                 continue;
+             }
+             any = true;
++            if (!offload) {
++                on = allow_cpu;
++                continue;
++            }
+             ggml_backend_dev_t dev = model.dev_layer(i);
+             ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+-            on = reg && strcmp(ggml_backend_reg_name(reg), "SYCL") == 0;
++            const char * reg_name = reg ? ggml_backend_reg_name(reg) : nullptr;
++            on = reg_name && (strcmp(reg_name, "SYCL") == 0 || (allow_cpu && strcmp(reg_name, "CPU") == 0));
+         }
+         rpl   = on && any;
+         rpl_R = rpl ? R : 0;
+         if (rpl) {
+-            LLAMA_LOG_INFO("%s: GDN rollback by replay: on (%u records of %u floats per bank, S planes 2 of %u)\n", __func__,
+-                    n_rs_seq, R, 1 + n_rs_seq);
++            LLAMA_LOG_INFO("%s: GDN rollback by replay: on (%u records of %u floats per bank, S planes 2 of %u%s)\n", __func__,
++                    n_rs_seq, R, 1 + n_rs_seq, allow_cpu ? ", cpu opt-in" : "");
+         } else if (n_rs_seq > 0) {
+             LLAMA_LOG_INFO("%s: GDN rollback by replay: off (snapshot planes)\n", __func__);
+         }

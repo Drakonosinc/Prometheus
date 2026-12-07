@@ -1,0 +1,493 @@
+diff --git a/ggml/src/ggml-cpu/quants.h b/ggml/src/ggml-cpu/quants.h
+--- a/ggml/src/ggml-cpu/quants.h
++++ b/ggml/src/ggml-cpu/quants.h
+@@ -47,6 +47,7 @@
+ void ggml_vec_dot_pq2_0_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_pq2_0m_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_ptq1_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
++void ggml_vec_dot_ptq1_0_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_q4_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_q4_1_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_q5_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+@@ -83,6 +84,7 @@
+ void ggml_vec_dot_pq2_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_pq2_0_q8_K_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_ptq1_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
++void ggml_vec_dot_ptq1_0_q8_K_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_q2_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_q4_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_q4_1_q8_1_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+diff --git a/ggml/src/ggml-cpu/quants.c b/ggml/src/ggml-cpu/quants.c
+--- a/ggml/src/ggml-cpu/quants.c
++++ b/ggml/src/ggml-cpu/quants.c
+@@ -1499,6 +1499,62 @@
+     *s = sumf;
+ }
+ 
++// Prometheus A4b: PTQ1_0 x Q8_K scalar reference dot (two 128-wide PTQ1_0 blocks map onto one 256-wide Q8_K block).
++void ggml_vec_dot_ptq1_0_q8_K_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
++    assert(n % QK_K == 0);
++    assert(nrc == 1);
++    UNUSED(nrc);
++    UNUSED(bx);
++    UNUSED(by);
++    UNUSED(bs);
++
++    const block_ptq1_0 * GGML_RESTRICT x = vx;
++    const block_q8_K   * GGML_RESTRICT y = vy;
++    const int nb = n / QK_PTQ1_0;
++
++    static const uint8_t pow3[6] = {1, 3, 9, 27, 81, 243};
++    static const size_t  stages[3] = {32, 16, 8};
++
++    float sumf = 0.0f;
++
++    for (int i = 0; i < nb; ++i) {
++        int8_t q[QK_PTQ1_0];
++        int o = 0;
++
++        size_t j = 0;
++        for (size_t st = 0; st < 3; ++st) {
++            const size_t c = stages[st];
++            for (; j + c <= sizeof(x->qs); j += c) {
++                for (size_t nn = 0; nn < 5; ++nn) {
++                    for (size_t m = 0; m < c; ++m) {
++                        const uint8_t v  = x[i].qs[j + m] * pow3[nn];
++                        const int16_t xi = ((uint16_t) v * 3) >> 8;
++                        q[o++] = (int8_t) (xi - 1);
++                    }
++                }
++            }
++        }
++        for (size_t nn = 0; nn < 4; ++nn) {
++            for (size_t h = 0; h < sizeof(x->qh); ++h) {
++                const uint8_t v  = x[i].qh[h] * pow3[nn];
++                const int16_t xi = ((uint16_t) v * 3) >> 8;
++                q[o++] = (int8_t) (xi - 1);
++            }
++        }
++        assert(o == QK_PTQ1_0);
++
++        const block_q8_K * GGML_RESTRICT yb = &y[i >> 1];
++        const int8_t * GGML_RESTRICT q8 = yb->qs + 128 * (i & 1);
++        int sumi = 0;
++        for (int b = 0; b < QK_PTQ1_0; ++b) {
++            sumi += (int) q[b] * (int) q8[b];
++        }
++        sumf += (GGML_CPU_FP16_TO_FP32(x[i].d) * yb->d) * (float) sumi;
++    }
++
++    *s = sumf;
++}
++
+ // PQ2_0M x Q8_K reference dot: one activation scale per 256 elements.
+ // Two PQ2_0M blocks map onto one Q8_K block (halves).
+ // Dequant uses min/max (range-scale): y = m + q * d, where m = min, d = (max - min) / 3.
+diff --git a/ggml/src/ggml-cpu/arch-fallback.h b/ggml/src/ggml-cpu/arch-fallback.h
+--- a/ggml/src/ggml-cpu/arch-fallback.h
++++ b/ggml/src/ggml-cpu/arch-fallback.h
+@@ -23,6 +23,7 @@
+ #define ggml_vec_dot_pq2_0_q8_0_generic ggml_vec_dot_pq2_0_q8_0
+ // PQ2_0 x Q8_K has only the generic vec_dot outside x86; alias it until a SIMD version lands
+ #define ggml_vec_dot_pq2_0_q8_K_generic ggml_vec_dot_pq2_0_q8_K
++#define ggml_vec_dot_ptq1_0_q8_K_generic ggml_vec_dot_ptq1_0_q8_K
+ 
+ #define ggml_vec_dot_ptq1_0_q8_0_generic ggml_vec_dot_ptq1_0_q8_0
+ #define ggml_vec_dot_q2_0_q8_0_generic ggml_vec_dot_q2_0_q8_0
+@@ -86,6 +87,7 @@
+ #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
+ #define ggml_gemm_pq2_0_4x8_q8_0_generic ggml_gemm_pq2_0_4x8_q8_0
+ #elif defined(__aarch64__) || defined(__arm__) || defined(_M_ARM) || defined(_M_ARM64) || defined(_M_ARM64EC)
++#define ggml_vec_dot_ptq1_0_q8_K_generic ggml_vec_dot_ptq1_0_q8_K
+ // repack.cpp
+ #define ggml_quantize_mat_q8_K_4x4_generic ggml_quantize_mat_q8_K_4x4
+ #define ggml_quantize_mat_q8_K_4x8_generic ggml_quantize_mat_q8_K_4x8
+@@ -144,6 +146,7 @@
+ #define ggml_vec_dot_pq2_0_q8_0_generic ggml_vec_dot_pq2_0_q8_0
+ // PQ2_0 x Q8_K has only the generic vec_dot outside x86; alias it until a SIMD version lands
+ #define ggml_vec_dot_pq2_0_q8_K_generic ggml_vec_dot_pq2_0_q8_K
++#define ggml_vec_dot_ptq1_0_q8_K_generic ggml_vec_dot_ptq1_0_q8_K
+ 
+ #define ggml_vec_dot_q2_0_q8_0_generic ggml_vec_dot_q2_0_q8_0
+ #define ggml_vec_dot_tq1_0_q8_K_generic ggml_vec_dot_tq1_0_q8_K
+@@ -209,6 +212,7 @@
+ #define ggml_vec_dot_pq2_0_q8_0_generic ggml_vec_dot_pq2_0_q8_0
+ // PQ2_0 x Q8_K has only the generic vec_dot outside x86; alias it until a SIMD version lands
+ #define ggml_vec_dot_pq2_0_q8_K_generic ggml_vec_dot_pq2_0_q8_K
++#define ggml_vec_dot_ptq1_0_q8_K_generic ggml_vec_dot_ptq1_0_q8_K
+ 
+ #define ggml_vec_dot_q2_0_q8_0_generic ggml_vec_dot_q2_0_q8_0
+ // repack.cpp
+@@ -266,6 +270,7 @@
+ #define ggml_vec_dot_pq2_0_q8_0_generic ggml_vec_dot_pq2_0_q8_0
+ // PQ2_0 x Q8_K has only the generic vec_dot outside x86; alias it until a SIMD version lands
+ #define ggml_vec_dot_pq2_0_q8_K_generic ggml_vec_dot_pq2_0_q8_K
++#define ggml_vec_dot_ptq1_0_q8_K_generic ggml_vec_dot_ptq1_0_q8_K
+ 
+ // repack.cpp
+ #define ggml_quantize_mat_q8_0_4x1_generic ggml_quantize_mat_q8_0_4x1
+@@ -321,6 +326,7 @@
+ #define ggml_vec_dot_pq2_0_q8_0_generic ggml_vec_dot_pq2_0_q8_0
+ // PQ2_0 x Q8_K has only the generic vec_dot outside x86; alias it until a SIMD version lands
+ #define ggml_vec_dot_pq2_0_q8_K_generic ggml_vec_dot_pq2_0_q8_K
++#define ggml_vec_dot_ptq1_0_q8_K_generic ggml_vec_dot_ptq1_0_q8_K
+ 
+ #define ggml_vec_dot_q2_0_q8_0_generic ggml_vec_dot_q2_0_q8_0
+ #define ggml_vec_dot_tq1_0_q8_K_generic ggml_vec_dot_tq1_0_q8_K
+@@ -397,6 +403,7 @@
+ #define ggml_vec_dot_pq2_0_q8_0_generic ggml_vec_dot_pq2_0_q8_0
+ // PQ2_0 x Q8_K has only the generic vec_dot outside x86; alias it until a SIMD version lands
+ #define ggml_vec_dot_pq2_0_q8_K_generic ggml_vec_dot_pq2_0_q8_K
++#define ggml_vec_dot_ptq1_0_q8_K_generic ggml_vec_dot_ptq1_0_q8_K
+ 
+ #define ggml_vec_dot_q2_0_q8_0_generic ggml_vec_dot_q2_0_q8_0
+ // repack.cpp
+diff --git a/ggml/src/ggml-cpu/arch/x86/quants.c b/ggml/src/ggml-cpu/arch/x86/quants.c
+--- a/ggml/src/ggml-cpu/arch/x86/quants.c
++++ b/ggml/src/ggml-cpu/arch/x86/quants.c
+@@ -4639,3 +4639,106 @@
+ #endif
+     *s = sumf;
+ }
++
++// Prometheus A4b: PTQ1_0 x Q8_K vec_dot for x86 (AVX-512 VNNI + AVX2 + scalar fallback).
++// Matches tinyBLAS_PTQ1K_AVX per-block float accumulation and horizontal reduction bit-for-bit.
++void ggml_vec_dot_ptq1_0_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
++    assert(n % QK_K == 0);
++    assert(nrc == 1);
++    UNUSED(nrc);
++    UNUSED(bx);
++    UNUSED(by);
++    UNUSED(bs);
++
++    const block_ptq1_0 * GGML_RESTRICT x = vx;
++    const block_q8_K   * GGML_RESTRICT y = vy;
++    const int nb = n / QK_PTQ1_0;
++
++    float sumf = 0.0f;
++#if defined(__AVX512BW__) && defined(__AVX512VNNI__)
++    const __m512i c0 = _mm512_setr_epi32(
++        0x00010001, 0x00010001, 0x00010001, 0x00010001, 0x00030003, 0x00030003, 0x00030003, 0x00030003,
++        0x00090009, 0x00090009, 0x00090009, 0x00090009, 0x001B001B, 0x001B001B, 0x001B001B, 0x001B001B);
++    const __m512i c1 = _mm512_setr_epi32(
++        0x00510051, 0x00510051, 0x00510051, 0x00510051, 0x00010001, 0x00010001, 0x00030003, 0x00030003,
++        0x00090009, 0x00090009, 0x001B001B, 0x001B001B, 0x00510051, 0x00510051, 0x00030001, 0x001B0009);
++    const __m512i sh1 = _mm512_set_epi8(
++        13, 12, 13, 12, 13, 12, 13, 12, 11, 10,  9,  8,  7,  6,  5,  4,
++        11, 10,  9,  8,  7,  6,  5,  4, 11, 10,  9,  8,  7,  6,  5,  4,
++        11, 10,  9,  8,  7,  6,  5,  4, 11, 10,  9,  8,  7,  6,  5,  4,
++        15, 14, 13, 12, 11, 10,  9,  8,  7,  6,  5,  4,  3,  2,  1,  0);
++    const __m512i ones = _mm512_set1_epi8(1);
++    __m512 acc = _mm512_setzero_ps();
++    for (int i = 0; i < nb; i++) {
++        const uint8_t * GGML_RESTRICT xb = (const uint8_t *) &x[i];
++        const __m128i a = _mm_loadu_si128((const __m128i *) xb);
++        const __m128i b = _mm_loadu_si128((const __m128i *) (xb + 12));
++        const __m512i s0 = _mm512_broadcast_i32x4(a);
++        const __m512i s1 = _mm512_shuffle_epi8(_mm512_mask_broadcast_i32x4(_mm512_broadcast_i32x4(b), 0x000F, a), sh1);
++        const __m512i t0 = ptq1_0_trit(ptq1_0_mul_u8(s0, c0));
++        const __m512i t1 = ptq1_0_trit(ptq1_0_mul_u8(s1, c1));
++
++        const block_q8_K * GGML_RESTRICT yb = &y[i >> 1];
++        const int8_t * GGML_RESTRICT q8 = yb->qs + 128 * (i & 1);
++        const __m512i y0 = _mm512_loadu_si512((const void *) q8);
++        const __m512i y1 = _mm512_loadu_si512((const void *) (q8 + 64));
++        __m512i acc_c = _mm512_dpbusd_epi32(_mm512_dpbusd_epi32(_mm512_setzero_si512(), t0, y0), t1, y1);
++        __m512i acc_1 = _mm512_dpbusd_epi32(_mm512_dpbusd_epi32(_mm512_setzero_si512(), ones, y0), ones, y1);
++        const __m512i s32 = _mm512_sub_epi32(acc_c, acc_1);
++        acc = _mm512_fmadd_ps(_mm512_set1_ps(GGML_CPU_FP16_TO_FP32(x[i].d) * yb->d), _mm512_cvtepi32_ps(s32), acc);
++    }
++    sumf = _mm512_reduce_add_ps(acc);
++#elif defined(__AVX2__)
++    const __m256i c0 = _mm256_setr_epi16( 1,  1,  1,  1,  1,  1,  1,  1,  3,  3,  3,  3,  3,  3,  3,  3);
++    const __m256i c1 = _mm256_setr_epi16( 9,  9,  9,  9,  9,  9,  9,  9, 27, 27, 27, 27, 27, 27, 27, 27);
++    const __m256i c2 = _mm256_setr_epi16(81, 81, 81, 81, 81, 81, 81, 81,  1,  1,  1,  1,  3,  3,  3,  3);
++    const __m256i c3 = _mm256_setr_epi16( 9,  9,  9,  9, 27, 27, 27, 27, 81, 81, 81, 81,  1,  3,  9, 27);
++    const __m256i sh2 = _mm256_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
++                                         4, 5, 6, 7, 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11);
++    const __m256i sh3 = _mm256_setr_epi8(4, 5, 6, 7, 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11,
++                                         4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 12, 13, 12, 13, 12, 13);
++    const __m256i ones_8 = _mm256_set1_epi8(1);
++    __m256 acc = _mm256_setzero_ps();
++    for (int i = 0; i < nb; i++) {
++        const uint8_t * GGML_RESTRICT xb = (const uint8_t *) &x[i];
++        const __m128i a = _mm_loadu_si128((const __m128i *) xb);
++        const __m128i b = _mm_loadu_si128((const __m128i *) (xb + 12));
++        const __m256i aa = _mm256_broadcastsi128_si256(a);
++        const __m256i ab = _mm256_shuffle_epi8(_mm256_inserti128_si256(_mm256_castsi128_si256(a), b, 1), sh2);
++        const __m256i bb = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(b), sh3);
++
++        const __m256i t0 = ptq1_0_trit(ptq1_0_mul_u8(aa, c0));
++        const __m256i t1 = ptq1_0_trit(ptq1_0_mul_u8(aa, c1));
++        const __m256i t2 = ptq1_0_trit(ptq1_0_mul_u8(ab, c2));
++        const __m256i t3 = ptq1_0_trit(ptq1_0_mul_u8(bb, c3));
++
++        const block_q8_K * GGML_RESTRICT yb = &y[i >> 1];
++        const int8_t * GGML_RESTRICT q8 = yb->qs + 128 * (i & 1);
++        const __m256i qy0 = _mm256_loadu_si256((const __m256i *) (q8 +  0));
++        const __m256i qy1 = _mm256_loadu_si256((const __m256i *) (q8 + 32));
++        const __m256i qy2 = _mm256_loadu_si256((const __m256i *) (q8 + 64));
++        const __m256i qy3 = _mm256_loadu_si256((const __m256i *) (q8 + 96));
++
++        __m256i acc_c = _mm256_setzero_si256();
++        __m256i acc_1 = _mm256_setzero_si256();
++        acc_c = pq2k_dpbusd_acc(acc_c, t0, qy0);
++        acc_1 = pq2k_dpbusd_acc(acc_1, ones_8, qy0);
++        acc_c = pq2k_dpbusd_acc(acc_c, t1, qy1);
++        acc_1 = pq2k_dpbusd_acc(acc_1, ones_8, qy1);
++        acc_c = pq2k_dpbusd_acc(acc_c, t2, qy2);
++        acc_1 = pq2k_dpbusd_acc(acc_1, ones_8, qy2);
++        acc_c = pq2k_dpbusd_acc(acc_c, t3, qy3);
++        acc_1 = pq2k_dpbusd_acc(acc_1, ones_8, qy3);
++
++        const __m256i s32 = _mm256_sub_epi32(acc_c, acc_1);
++        acc = _mm256_fmadd_ps(_mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x[i].d) * yb->d), _mm256_cvtepi32_ps(s32), acc);
++    }
++    sumf = hsum_float_8(acc);
++#else
++    UNUSED(x);
++    UNUSED(y);
++    UNUSED(nb);
++    ggml_vec_dot_ptq1_0_q8_K_generic(n, &sumf, bs, vx, bx, vy, by, nrc);
++#endif
++    *s = sumf;
++}
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -246,12 +246,18 @@
+     },
+     [GGML_TYPE_PTQ1_0] = {
+         .from_float               = quantize_row_ptq1_0,
++#if defined(__x86_64__) || defined(__i386__) || defined(_M_IX86) || defined(_M_X64)
++        .vec_dot                  = ggml_vec_dot_ptq1_0_q8_K,
++        .vec_dot_type             = GGML_TYPE_Q8_K,
++        .nrows                    = 1,
++#else
+         .vec_dot                  = ggml_vec_dot_ptq1_0_q8_0,
+         .vec_dot_type             = GGML_TYPE_Q8_0,
+ #if defined (__ARM_FEATURE_MATMUL_INT8)
+         .nrows                    = 2,
+ #else
+         .nrows                    = 1,
++#endif
+ #endif
+     },
+     [GGML_TYPE_Q4_0] = {
+@@ -1195,7 +1201,7 @@
+ // still the AVX2 kernel rather than the generic scalar dot. Every other PQ2_0 row, which is the
+ // overwhelming majority in practice, is untouched and keeps the faster Q8_K path.
+ static inline bool ggml_cpu_pq2_needs_q8_0(const struct ggml_tensor * src0) {
+-    return src0->type == GGML_TYPE_PQ2_0 && (src0->ne[0] % QK_K) != 0;
++    return (src0->type == GGML_TYPE_PQ2_0 || src0->type == GGML_TYPE_PTQ1_0) && (src0->ne[0] % QK_K) != 0;
+ }
+ 
+ static inline enum ggml_type ggml_cpu_vec_dot_type(const struct ggml_tensor * src0) {
+@@ -1207,7 +1213,7 @@
+ 
+ static inline ggml_vec_dot_t ggml_cpu_vec_dot(const struct ggml_tensor * src0) {
+     if (ggml_cpu_pq2_needs_q8_0(src0)) {
+-        return ggml_vec_dot_pq2_0_q8_0;
++        return src0->type == GGML_TYPE_PTQ1_0 ? ggml_vec_dot_ptq1_0_q8_0 : ggml_vec_dot_pq2_0_q8_0;
+     }
+     return type_traits_cpu[src0->type].vec_dot;
+ }
+diff --git a/ggml/src/ggml-cpu/llamafile/sgemm.cpp b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+--- a/ggml/src/ggml-cpu/llamafile/sgemm.cpp
++++ b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+@@ -4018,6 +4018,175 @@
+     const int ith, nth;
+     const struct ggml_compute_params *const params;
+ };
++
++// ---- Prometheus A4b: PTQ1_0 x Q8_K tiled AVX2 GEMM with aligned staging and built-in n%4 tail fusion ----
++// Unpacks each 128-weight PTQ1_0 block ONCE per row and reuses all 4 sub-blocks across RN token columns,
++// precomputes sum(y) and 32B-aligned activation blocks ONCE per column in prep(n) (no activation permute needed
++// because PTQ1_0 unpacks in linear element order), and fuses n % 4 tails (n = 5, 6, 7, ...) into the same row
++// tile pass so weights stream from DRAM once. Bit-identical to ggml_vec_dot_ptq1_0_q8_K.
++// Controls: PTQ1_SGEMM=0 disables dispatch; A4B_PTQ1_FUSE_TAIL=0 disables tail fusion (default ON).
++static inline __m256i ptq1_sg_mul_u8(__m256i x, __m256i c) {
++    const __m256i lo = _mm256_and_si256(_mm256_mullo_epi16(x, c), _mm256_set1_epi16(0x00FF));
++    const __m256i hi = _mm256_mullo_epi16(_mm256_and_si256(x, _mm256_set1_epi16((short) 0xFF00)), c);
++    return _mm256_or_si256(lo, hi);
++}
++static inline __m256i ptq1_sg_trit(__m256i v) {
++    const __m256i vs = _mm256_xor_si256(v, _mm256_set1_epi8((char) 0x80));
++    const __m256i m1 = _mm256_cmpgt_epi8(vs, _mm256_set1_epi8((char) (85 ^ 0x80)));
++    const __m256i m2 = _mm256_cmpgt_epi8(vs, _mm256_set1_epi8((char) (170 ^ 0x80)));
++    return _mm256_sub_epi8(_mm256_setzero_si256(), _mm256_add_epi8(m1, m2));
++}
++class tinyBLAS_PTQ1K_AVX {
++  public:
++    tinyBLAS_PTQ1K_AVX(int64_t k, const block_ptq1_0 *A, int64_t lda, const block_q8_K *B, int64_t ldb, float *C, int64_t ldc, int ith, int nth,
++                       const struct ggml_compute_params *params = nullptr)
++        : A(A), B(B), C(C), k(k), lda(lda), ldb(ldb), ldc(ldc), ith(ith), nth(nth), params(params) {}
++    void matmul(int64_t m, int64_t n) { prep(n); mnpack(0, m, 0, n); }
++  private:
++    static constexpr int64_t BP_BLOCK = 160;
++    const uint8_t *Bp = nullptr;
++    static bool fuse_tail_enabled() {
++        static int on = -1;
++        if (on < 0) {
++            const char * e = getenv("A4B_PTQ1_FUSE_TAIL");
++            on = (e && e[0] == '0') ? 0 : 1;
++        }
++        return on != 0;
++    }
++    void prep(int64_t n) {
++        static thread_local std::vector<uint8_t> buf;
++        const size_t need = (size_t) n * (size_t) k * BP_BLOCK + 64;
++        if (buf.size() < need) buf.resize(need);
++        uint8_t *base = (uint8_t *) (((uintptr_t) buf.data() + 31) & ~(uintptr_t) 31);
++        const __m256i ones_8 = _mm256_set1_epi8(1);
++        for (int64_t j = 0; j < n; ++j) {
++            for (int64_t l = 0; l < k; ++l) {
++                const int8_t *q8 = B[ldb * j + (l >> 1)].qs + 128 * (int) (l & 1);
++                uint8_t *dst = base + ((size_t) j * (size_t) k + (size_t) l) * BP_BLOCK;
++                __m256i sumq = _mm256_setzero_si256();
++                for (int s = 0; s < 4; ++s) {
++                    const __m256i qy = _mm256_loadu_si256((const __m256i *) (q8 + 32 * s));
++                    _mm256_store_si256((__m256i *) (dst + 32 * s), qy);
++                    sumq = pq2k_sg_dpbusd(sumq, ones_8, qy);
++                }
++                _mm256_store_si256((__m256i *) (dst + 128), sumq);
++            }
++        }
++        Bp = base;
++    }
++    template <int RM, int RN>
++    NOINLINE void run_col_tile(int64_t ii, int64_t jj) {
++        const __m256i c0 = _mm256_setr_epi16( 1,  1,  1,  1,  1,  1,  1,  1,  3,  3,  3,  3,  3,  3,  3,  3);
++        const __m256i c1 = _mm256_setr_epi16( 9,  9,  9,  9,  9,  9,  9,  9, 27, 27, 27, 27, 27, 27, 27, 27);
++        const __m256i c2 = _mm256_setr_epi16(81, 81, 81, 81, 81, 81, 81, 81,  1,  1,  1,  1,  3,  3,  3,  3);
++        const __m256i c3 = _mm256_setr_epi16( 9,  9,  9,  9, 27, 27, 27, 27, 81, 81, 81, 81,  1,  3,  9, 27);
++        const __m256i sh2 = _mm256_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
++                                             4, 5, 6, 7, 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11);
++        const __m256i sh3 = _mm256_setr_epi8(4, 5, 6, 7, 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11,
++                                             4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 12, 13, 12, 13, 12, 13);
++        const uint8_t *bp[RN];
++        for (int j = 0; j < RN; ++j) bp[j] = Bp + (size_t) (jj + j) * (size_t) k * BP_BLOCK;
++        __m256 Cv[RN][RM] = {};
++        for (int64_t l = 0; l < k; ++l) {
++            const int64_t lk = l >> 1;
++            const size_t  lo = (size_t) l * BP_BLOCK;
++            __m256i acc[RN][RM];
++            for (int j = 0; j < RN; ++j) for (int i = 0; i < RM; ++i) acc[j][i] = _mm256_setzero_si256();
++            __m256i tr[RM][4];
++            for (int i = 0; i < RM; ++i) {
++                const uint8_t *xb = (const uint8_t *) &A[lda * (ii + i) + l];
++                const __m128i a = _mm_loadu_si128((const __m128i *) xb);
++                const __m128i b = _mm_loadu_si128((const __m128i *) (xb + 12));
++                const __m256i aa = _mm256_broadcastsi128_si256(a);
++                const __m256i ab = _mm256_shuffle_epi8(_mm256_inserti128_si256(_mm256_castsi128_si256(a), b, 1), sh2);
++                const __m256i bb = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(b), sh3);
++                tr[i][0] = ptq1_sg_trit(ptq1_sg_mul_u8(aa, c0));
++                tr[i][1] = ptq1_sg_trit(ptq1_sg_mul_u8(aa, c1));
++                tr[i][2] = ptq1_sg_trit(ptq1_sg_mul_u8(ab, c2));
++                tr[i][3] = ptq1_sg_trit(ptq1_sg_mul_u8(bb, c3));
++            }
++            for (int s = 0; s < 4; ++s) {
++                for (int j = 0; j < RN; ++j) {
++                    const __m256i qy = _mm256_load_si256((const __m256i *) (bp[j] + lo + 32 * s));
++                    for (int i = 0; i < RM; ++i) acc[j][i] = pq2k_sg_dpbusd(acc[j][i], tr[i][s], qy);
++                }
++            }
++            for (int i = 0; i < RM; ++i) {
++                const float da = unhalf(A[lda * (ii + i) + l].d);
++                for (int j = 0; j < RN; ++j) {
++                    const __m256i sumq = _mm256_load_si256((const __m256i *) (bp[j] + lo + 128));
++                    const __m256 sc = _mm256_set1_ps(da * B[ldb * (jj + j) + lk].d);
++                    Cv[j][i] = _mm256_fmadd_ps(sc, _mm256_cvtepi32_ps(_mm256_sub_epi32(acc[j][i], sumq)), Cv[j][i]);
++                }
++            }
++        }
++        for (int j = 0; j < RN; ++j)
++            for (int i = 0; i < RM; ++i)
++                C[ldc * (jj + j) + (ii + i)] = pq2_hsum(Cv[j][i]);
++    }
++    void mnpack(int64_t m0, int64_t m, int64_t n0, int64_t n) {
++        int64_t mc, nc, mp, np;
++        bool fused = false;
++        const bool fuse_on = fuse_tail_enabled();
++        switch ((MIN(m - m0, 4) << 4) | MIN(n - n0, 4)) {
++        case 0x44: case 0x34: case 0x24: mc = 2; nc = 4; gemm<2, 4>(m0, m, n0, n); fused = fuse_on && ((n - n0) % 4 != 0); break;
++        case 0x43: case 0x33: case 0x23: mc = 2; nc = 3; gemm<2, 3>(m0, m, n0, n); break;
++        case 0x14: mc = 1; nc = 4; gemm<1, 4>(m0, m, n0, n); fused = fuse_on && ((n - n0) % 4 != 0); break;
++        case 0x13: mc = 1; nc = 3; gemm<1, 3>(m0, m, n0, n); break;
++        case 0x42: mc = 4; nc = 2; gemm<4, 2>(m0, m, n0, n); break;
++        case 0x41: mc = 4; nc = 1; gemm<4, 1>(m0, m, n0, n); break;
++        case 0x32: mc = 3; nc = 2; gemm<3, 2>(m0, m, n0, n); break;
++        case 0x31: mc = 3; nc = 1; gemm<3, 1>(m0, m, n0, n); break;
++        case 0x22: mc = 2; nc = 2; gemm<2, 2>(m0, m, n0, n); break;
++        case 0x21: mc = 2; nc = 1; gemm<2, 1>(m0, m, n0, n); break;
++        case 0x12: mc = 1; nc = 2; gemm<1, 2>(m0, m, n0, n); break;
++        case 0x11: mc = 1; nc = 1; gemm<1, 1>(m0, m, n0, n); break;
++        default: return;
++        }
++        mp = m0 + (m - m0) / mc * mc;
++        np = fused ? n : (n0 + (n - n0) / nc * nc);
++        mnpack(mp, m, n0, np);
++        mnpack(m0, m, np, n);
++    }
++    template <int RM, int RN>
++    NOINLINE void gemm(int64_t m0, int64_t m, int64_t n0, int64_t n) {
++        const int64_t ytiles = (m - m0) / RM;
++        const int64_t xtiles = (n - n0) / RN;
++        const bool do_tail = fuse_tail_enabled() && (RN == 4) && ((n - n0) % 4 != 0);
++        const int64_t rem = do_tail ? ((n - n0) % 4) : 0;
++        const int64_t n_tail0 = n0 + xtiles * RN;
++        const bool dynamic = nth > 1 && params != nullptr && params->threadpool != nullptr && xtiles * ytiles >= 64;
++        int64_t start, end;
++        constexpr int64_t CH = 8;
++        if (dynamic) {
++            if (ith == 0) ggml_threadpool_chunk_set(params->threadpool, nth);
++            ggml_barrier(params->threadpool);
++            start = (int64_t) ith * CH; end = ytiles;
++        } else {
++            const int64_t duty = (ytiles + nth - 1) / nth;
++            start = duty * ith; end = start + duty; if (end > ytiles) end = ytiles;
++        }
++        for (int64_t y0 = start; y0 < end; y0 = dynamic ? ggml_threadpool_chunk_add(params->threadpool, 1) * CH : end) {
++            const int64_t y1 = dynamic ? MIN(y0 + CH, end) : end;
++            for (int64_t yt = y0; yt < y1; ++yt) {
++                const int64_t ii = m0 + yt * RM;
++                for (int64_t xt = 0; xt < xtiles; ++xt) {
++                    run_col_tile<RM, RN>(ii, n0 + xt * RN);
++                }
++                if (rem == 1)      run_col_tile<RM, 1>(ii, n_tail0);
++                else if (rem == 2) run_col_tile<RM, 2>(ii, n_tail0);
++                else if (rem == 3) run_col_tile<RM, 3>(ii, n_tail0);
++            }
++        }
++        if (dynamic) ggml_barrier(params->threadpool);
++    }
++    const block_ptq1_0 *const A;
++    const block_q8_K   *const B;
++    float *const C;
++    const int64_t k, lda, ldb, ldc;
++    const int ith, nth;
++    const struct ggml_compute_params *const params;
++};
+ #endif // __AVX2__
+ 
+ // ---- PQ2_0 (PrismML 2-bit ternary, group 128) x Q8_0 tiled GEMM for AVX2 / AVX-VNNI. Added 2026-09-18. ----
+@@ -4408,6 +4577,19 @@
+         return false;
+ #endif
+     }
++    case GGML_TYPE_PTQ1_0: {
++#if defined(__AVX2__)
++        { static int off = -1; if (off < 0) { const char * e = getenv("PTQ1_SGEMM"); off = (e && e[0] == '0') ? 1 : 0; } if (off) return false; }
++        if (Btype == GGML_TYPE_Q8_K) {
++            tinyBLAS_PTQ1K_AVX tb{ k, (const block_ptq1_0 *)A, lda, (const block_q8_K *)B, ldb, (float *)C, ldc, params->ith, params->nth, params };
++            tb.matmul(m, n);
++            return true;
++        }
++        return false;
++#else
++        return false;
++#endif
++    }
+     case GGML_TYPE_Q8_0: {
+         if (Btype != GGML_TYPE_Q8_0)
+            return false;

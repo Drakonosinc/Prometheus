@@ -1,0 +1,4 @@
+instance-id: prometheus-vm-01
+local-hostname: prometheus-node
+dsmode: local
+

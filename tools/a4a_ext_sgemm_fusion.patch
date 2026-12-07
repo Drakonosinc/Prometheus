@@ -1,0 +1,148 @@
+diff --git a/ggml/src/ggml-cpu/llamafile/sgemm.cpp b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+index db7a26e..dd7df4f 100644
+--- a/ggml/src/ggml-cpu/llamafile/sgemm.cpp
++++ b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+@@ -3829,41 +3829,83 @@ class tinyBLAS_PQ2K_AVX {
+         }
+         Bp = base;
+     }
++    static inline bool a4a_env_flag(const char * name) {
++        const char * v = std::getenv(name);
++        return v != nullptr && v[0] != '\0' && v[0] != '0';
++    }
+     void mnpack(int64_t m0, int64_t m, int64_t n0, int64_t n) {
+         int64_t mc, nc, mp, np;
++        static const bool fuse_tail = a4a_env_flag("A4A_PQ2_FUSE_TAIL");
++        bool fused = false;
+         // (RM=1,RN=8 measured L2-bound: 128 B of staged activations per (row,col) block vs 64 B for RM=2 — N=64
+         // went 88 -> 103 ms/token. Wide-and-two-rows stays the tile for every n.)
+         // Wide tiles first: 3-4 token columns share one weight pass (RM=2 keeps it at 15 ymm). n=2 keeps RM=4.
+         switch ((MIN(m - m0, 4) << 4) | MIN(n - n0, 4)) {
+-        case 0x44: case 0x34: case 0x24: mc = 2; nc = 4; gemm<2, 4>(m0, m, n0, n); break;
+-        case 0x43: case 0x33: case 0x23: mc = 2; nc = 3; gemm<2, 3>(m0, m, n0, n); break;
+-        case 0x14: mc = 1; nc = 4; gemm<1, 4>(m0, m, n0, n); break;
+-        case 0x13: mc = 1; nc = 3; gemm<1, 3>(m0, m, n0, n); break;
+-        case 0x42: mc = 4; nc = 2; gemm<4, 2>(m0, m, n0, n); break;
+-        case 0x41: mc = 4; nc = 1; gemm<4, 1>(m0, m, n0, n); break;
+-        case 0x32: mc = 3; nc = 2; gemm<3, 2>(m0, m, n0, n); break;
+-        case 0x31: mc = 3; nc = 1; gemm<3, 1>(m0, m, n0, n); break;
+-        case 0x22: mc = 2; nc = 2; gemm<2, 2>(m0, m, n0, n); break;
+-        case 0x21: mc = 2; nc = 1; gemm<2, 1>(m0, m, n0, n); break;
+-        case 0x12: mc = 1; nc = 2; gemm<1, 2>(m0, m, n0, n); break;
+-        case 0x11: mc = 1; nc = 1; gemm<1, 1>(m0, m, n0, n); break;
++        case 0x44: case 0x34: case 0x24: mc = 2; nc = 4; fused = fuse_tail; gemm<2, 4>(m0, m, n0, n, fused); break;
++        case 0x43: case 0x33: case 0x23: mc = 2; nc = 3; gemm<2, 3>(m0, m, n0, n, false); break;
++        case 0x14: mc = 1; nc = 4; fused = fuse_tail; gemm<1, 4>(m0, m, n0, n, fused); break;
++        case 0x13: mc = 1; nc = 3; gemm<1, 3>(m0, m, n0, n, false); break;
++        case 0x42: mc = 4; nc = 2; gemm<4, 2>(m0, m, n0, n, false); break;
++        case 0x41: mc = 4; nc = 1; gemm<4, 1>(m0, m, n0, n, false); break;
++        case 0x32: mc = 3; nc = 2; gemm<3, 2>(m0, m, n0, n, false); break;
++        case 0x31: mc = 3; nc = 1; gemm<3, 1>(m0, m, n0, n, false); break;
++        case 0x22: mc = 2; nc = 2; gemm<2, 2>(m0, m, n0, n, false); break;
++        case 0x21: mc = 2; nc = 1; gemm<2, 1>(m0, m, n0, n, false); break;
++        case 0x12: mc = 1; nc = 2; gemm<1, 2>(m0, m, n0, n, false); break;
++        case 0x11: mc = 1; nc = 1; gemm<1, 1>(m0, m, n0, n, false); break;
+         default: return;
+         }
+         mp = m0 + (m - m0) / mc * mc;
+-        np = n0 + (n - n0) / nc * nc;
++        np = fused ? n : (n0 + (n - n0) / nc * nc);
+         mnpack(mp, m, n0, np);
+         mnpack(m0, m, np, n);
+     }
+     template <int RM, int RN>
+-    NOINLINE void gemm(int64_t m0, int64_t m, int64_t n0, int64_t n) {
++    NOINLINE void run_col_tile(int64_t ii, int64_t jj, __m256i shifts, __m256i mask3) {
++        const uint8_t *bp[RN];
++        for (int j = 0; j < RN; ++j) bp[j] = Bp + (size_t) (jj + j) * (size_t) k * BP_BLOCK;
++        __m256 Cv[RN][RM] = {};
++        for (int64_t l = 0; l < k; ++l) {           // k = number of PQ2_0 blocks per row
++            const int64_t lk = l >> 1;              // Q8_K block index
++            const size_t  lo = (size_t) l * BP_BLOCK;
++            __m256i acc[RN][RM];
++            for (int j = 0; j < RN; ++j) for (int i = 0; i < RM; ++i) acc[j][i] = _mm256_setzero_si256();
++            for (int s = 0; s < 4; ++s) {
++                __m256i codes[RM];
++                for (int i = 0; i < RM; ++i) {
++                    int64_t xq; memcpy(&xq, &A[lda * (ii + i) + l].qs[s * 8], sizeof(xq));
++                    codes[i] = _mm256_and_si256(_mm256_srlv_epi64(_mm256_set1_epi64x(xq), shifts), mask3);
++                }
++                for (int j = 0; j < RN; ++j) {
++                    const __m256i qyp = _mm256_load_si256((const __m256i *) (bp[j] + lo + 32 * s));
++                    for (int i = 0; i < RM; ++i) acc[j][i] = pq2k_sg_dpbusd(acc[j][i], codes[i], qyp);
++                }
++            }
++            for (int i = 0; i < RM; ++i) {
++                const float da = unhalf(A[lda * (ii + i) + l].d);
++                for (int j = 0; j < RN; ++j) {
++                    const __m256i sumq = _mm256_load_si256((const __m256i *) (bp[j] + lo + 128));
++                    const __m256 sc = _mm256_set1_ps(da * B[ldb * (jj + j) + lk].d);
++                    Cv[j][i] = _mm256_fmadd_ps(sc, _mm256_cvtepi32_ps(_mm256_sub_epi32(acc[j][i], sumq)), Cv[j][i]);
++                }
++            }
++        }
++        for (int j = 0; j < RN; ++j)
++            for (int i = 0; i < RM; ++i)
++                C[ldc * (jj + j) + (ii + i)] = pq2_hsum(Cv[j][i]);
++    }
++    template <int RM, int RN>
++    NOINLINE void gemm(int64_t m0, int64_t m, int64_t n0, int64_t n, bool fuse_tail) {
+         const int64_t ytiles = (m - m0) / RM;
+         const int64_t xtiles = (n - n0) / RN;
++        const int64_t rem    = fuse_tail ? ((n - n0) - xtiles * RN) : 0;
++        static const bool static_split = a4a_env_flag("A4A_PQ2_STATIC_SPLIT");
+         // A job is one row tile with ALL its column tiles, so every weight row streams from DRAM exactly once
+         // whichever thread takes it. With several threads and enough work the row tiles are claimed from the
+         // threadpool's shared counter (same pattern as the fp32 path above): this loop is compute-bound for
+         // n >= 4 and P-/E-cores run it at different speeds, so a static split left the P-cores idle at the end
+         // (-t 10 static: 101 ms/token vs 70 with -t 6).
+-        const bool dynamic = nth > 1 && params != nullptr && xtiles * ytiles >= 64;
++        const bool dynamic = !static_split && nth > 1 && params != nullptr && xtiles * ytiles >= 64;
+         int64_t start, end;
+         if (dynamic) {
+             if (ith == 0) ggml_threadpool_chunk_set(params->threadpool, nth);
+@@ -3883,38 +3925,13 @@ class tinyBLAS_PQ2K_AVX {
+           for (int64_t yt = y0; yt < y1; ++yt) {
+             const int64_t ii = m0 + yt * RM;
+             for (int64_t xt = 0; xt < xtiles; ++xt) {
+-            const int64_t jj = n0 + xt * RN;
+-            const uint8_t *bp[RN];
+-            for (int j = 0; j < RN; ++j) bp[j] = Bp + (size_t) (jj + j) * (size_t) k * BP_BLOCK;
+-            __m256 Cv[RN][RM] = {};
+-            for (int64_t l = 0; l < k; ++l) {           // k = number of PQ2_0 blocks per row
+-                const int64_t lk = l >> 1;              // Q8_K block index
+-                const size_t  lo = (size_t) l * BP_BLOCK;
+-                __m256i acc[RN][RM];
+-                for (int j = 0; j < RN; ++j) for (int i = 0; i < RM; ++i) acc[j][i] = _mm256_setzero_si256();
+-                for (int s = 0; s < 4; ++s) {
+-                    __m256i codes[RM];
+-                    for (int i = 0; i < RM; ++i) {
+-                        int64_t xq; memcpy(&xq, &A[lda * (ii + i) + l].qs[s * 8], sizeof(xq));
+-                        codes[i] = _mm256_and_si256(_mm256_srlv_epi64(_mm256_set1_epi64x(xq), shifts), mask3);
+-                    }
+-                    for (int j = 0; j < RN; ++j) {
+-                        const __m256i qyp = _mm256_load_si256((const __m256i *) (bp[j] + lo + 32 * s));
+-                        for (int i = 0; i < RM; ++i) acc[j][i] = pq2k_sg_dpbusd(acc[j][i], codes[i], qyp);
+-                    }
+-                }
+-                for (int i = 0; i < RM; ++i) {
+-                    const float da = unhalf(A[lda * (ii + i) + l].d);
+-                    for (int j = 0; j < RN; ++j) {
+-                        const __m256i sumq = _mm256_load_si256((const __m256i *) (bp[j] + lo + 128));
+-                        const __m256 sc = _mm256_set1_ps(da * B[ldb * (jj + j) + lk].d);
+-                        Cv[j][i] = _mm256_fmadd_ps(sc, _mm256_cvtepi32_ps(_mm256_sub_epi32(acc[j][i], sumq)), Cv[j][i]);
+-                    }
+-                }
++                run_col_tile<RM, RN>(ii, n0 + xt * RN, shifts, mask3);
+             }
+-            for (int j = 0; j < RN; ++j)
+-                for (int i = 0; i < RM; ++i)
+-                    C[ldc * (jj + j) + (ii + i)] = pq2_hsum(Cv[j][i]);
++            if (rem > 0) {
++                const int64_t jj_tail = n0 + xtiles * RN;
++                if      (rem == 1) run_col_tile<RM, 1>(ii, jj_tail, shifts, mask3);
++                else if (rem == 2) run_col_tile<RM, 2>(ii, jj_tail, shifts, mask3);
++                else if (rem == 3) run_col_tile<RM, 3>(ii, jj_tail, shifts, mask3);
+             }
+           }
+         }

@@ -1,0 +1,96 @@
+:root {
+  /* Surfaces — Antigravity Obsidian / Charcoal Palette */
+  --bg-root: #090b10;
+  --bg-sidebar: #0d1017;
+  --bg-surface: #121620;
+  --bg-surface-elevated: #171c28;
+  --bg-composer: #151a24;
+  --bg-code: #0a0d13;
+  --bg-user-msg: #1a2232;
+  --bg-overlay: rgba(7, 9, 13, 0.88);
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-active: rgba(34, 211, 238, 0.10);
+  --bg-inset: rgba(0, 0, 0, 0.28);
+
+  /* Text Hierarchy */
+  --text-primary: #e6edf6;
+  --text-secondary: #98a6b8;
+  --text-muted: #626f82;
+  --text-inverse: #07090d;
+
+  /* Cyberpunk Telemetry Accents (Crisp, High-Legibility) */
+  --accent-cyan: #22d3ee;
+  --accent-cyan-bright: #67e8f9;
+  --accent-cyan-dim: rgba(34, 211, 238, 0.13);
+  --accent-amber: #f59e0b;
+  --accent-amber-dim: rgba(245, 158, 11, 0.14);
+  --accent-violet: #a78bfa;
+  --accent-violet-dim: rgba(167, 139, 250, 0.14);
+  --accent-green: #34d399;
+  --accent-green-dim: rgba(52, 211, 153, 0.14);
+  --accent-red: #f87171;
+  --accent-red-dim: rgba(248, 113, 113, 0.14);
+
+  /* Borders & Hairlines */
+  --border-subtle: rgba(148, 163, 184, 0.12);
+  --border-default: rgba(148, 163, 184, 0.20);
+  --border-strong: rgba(148, 163, 184, 0.34);
+  --border-accent: rgba(34, 211, 238, 0.42);
+  --border-red: rgba(248, 113, 113, 0.40);
+  --border-amber: rgba(245, 158, 11, 0.40);
+  --border-green: rgba(52, 211, 153, 0.40);
+  --border-violet: rgba(167, 139, 250, 0.40);
+
+  /* Subtle Neon Glows & Elevation */
+  --glow-cyan: 0 0 0 1px rgba(34, 211, 238, 0.28), 0 0 20px rgba(34, 211, 238, 0.12);
+  --glow-green: 0 0 8px rgba(52, 211, 153, 0.50);
+  --glow-amber: 0 0 8px rgba(245, 158, 11, 0.45);
+  --glow-red: 0 0 10px rgba(248, 113, 113, 0.45);
+  --shadow-elevated: 0 16px 40px rgba(0, 0, 0, 0.50);
+  --shadow-composer: 0 10px 32px rgba(0, 0, 0, 0.44), 0 0 0 1px var(--border-subtle);
+
+  /* Typography */
+  --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+
+  /* Spacing & Layout Dimensions */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --titlebar-height: 38px;
+  --sidebar-width: 260px;
+  --drawer-width: 320px;
+  --chat-max-width: 820px;
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-pill: 9999px;
+
+  /* Z-Index Layers */
+  --z-base: 1;
+  --z-sticky: 10;
+  --z-drawer: 20;
+  --z-titlebar: 30;
+  --z-modal: 50;
+  --z-overlay: 80;
+  --z-shutdown: 100;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 120ms;
+  --duration-normal: 200ms;
+}

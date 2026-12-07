@@ -1,0 +1,184 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 221e14f..9fcae20 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -34,6 +34,7 @@ add_library(llama
+             llama-memory-hybrid-idx.cpp
+             llama-memory-recurrent.cpp
+             llama-mmap.cpp
++            llama-io-uring.cpp
+             llama-model-loader.cpp
+             llama-model-saver.cpp
+             llama-model.cpp
+@@ -58,7 +59,7 @@ target_include_directories(llama PRIVATE . ${CMAKE_CURRENT_BINARY_DIR})
+ target_include_directories(llama PUBLIC ../include)
+ target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
+ 
+-target_link_libraries(llama PUBLIC ggml)
++target_link_libraries(llama PUBLIC ggml uring)
+ 
+ if (BUILD_SHARED_LIBS)
+     set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index c1ef12f..8a64b24 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1,3 +1,4 @@
++#include "llama-io-uring.h"
+ #include "llama-context.h"
+ 
+ #include "ggml.h"
+@@ -140,6 +141,11 @@ llama_context::llama_context(
+     cparams.cb_eval           = params.cb_eval;
+     cparams.cb_eval_user_data = params.cb_eval_user_data;
+ 
++    if (!cparams.cb_eval && llama_iouring_is_enabled() && cparams.ctx_type != LLAMA_CONTEXT_TYPE_MTP) {
++        cparams.cb_eval = llama_iouring_callback_eval;
++        cparams.cb_eval_user_data = nullptr;
++    }
++
+     cparams.ctx_other = nullptr;
+ 
+     // TODO: more generic
+@@ -479,6 +485,9 @@ llama_context::llama_context(
+ }
+ 
+ llama_context::~llama_context() {
++    if (llama_iouring_is_enabled() && cparams.ctx_type != LLAMA_CONTEXT_TYPE_MTP) {
++        llama_iouring_wait_pass_complete();
++    }
+     // wait for any pending asynchronous copies into the output buffers before they are freed
+     synchronize();
+ 
+@@ -1391,6 +1400,16 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
+     }
+ 
++    if (llama_iouring_is_enabled() && cparams.ctx_type != LLAMA_CONTEXT_TYPE_MTP && cparams.cb_eval == llama_iouring_callback_eval) {
++        bool is_trunk_eval = true;
++        struct ggml_cgraph * gf = res->get_gf();
++        if (gf) {
++            is_trunk_eval = (ggml_graph_get_tensor(gf, "l_out-0") != nullptr);
++        }
++        if (is_trunk_eval) {
++            ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
++            llama_iouring_start_pass();
++            llama_iouring_wait_layer(0);
++        }
++    }
++
+     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+     if (status != GGML_STATUS_SUCCESS) {
+         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
+diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
+index 4d183cb..9754f40 100644
+--- a/src/llama-mmap.cpp
++++ b/src/llama-mmap.cpp
+@@ -1,3 +1,4 @@
++#include "llama-io-uring.h"
+ #include "llama-mmap.h"
+ 
+ #include "llama-impl.h"
+@@ -478,6 +479,13 @@ struct llama_mmap::impl {
+         // MAP_POPULATE would fault in the lazy ranges too
+         if (prefetch && lazy_ranges.empty()) { flags |= MAP_POPULATE; }
+ #endif
++        if (llama_iouring_is_enabled()) {
++            addr = llama_iouring_mmap_init(fd, file->size());
++            if (addr) {
++                mapped_fragments.emplace_back(0, file->size());
++                return;
++            }
++        }
+         addr = mmap(NULL, file->size(), PROT_READ, flags, fd, 0);
+         if (addr == MAP_FAILED) {
+             throw std::runtime_error(format("mmap failed: %s", strerror(errno)));
+@@ -563,6 +571,7 @@ struct llama_mmap::impl {
+     }
+ 
+     ~impl() {
++        if (llama_iouring_is_enabled()) { llama_iouring_free(); }
+         for (const auto & frag : mapped_fragments) {
+             if (munmap((char *) addr + frag.first, frag.second - frag.first)) {
+                 LLAMA_LOG_WARN("warning: munmap failed: %s\n", strerror(errno));
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index 91bb5e7..d2949ad 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1,3 +1,4 @@
++#include "llama-io-uring.h"
+ #include "llama-model-loader.h"
+ 
+ #include "ggml-alloc.h"
+@@ -1233,7 +1234,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+                     if (overrides->buft == ggml_backend_cpu_buffer_type()) {
+                         // when overriding to a CPU buffer, consider the extra buffer types
+                         buft = select_weight_buft(hparams, t_meta, op, buft_list_cpu);
+-                        if (use_mmap) {
++                        if (use_mmap && !llama_iouring_is_enabled()) {
+                             static std::once_flag once;
+                             std::call_once(once, [] {
+                                 LLAMA_LOG_WARN("llama_model_loader: tensor overrides to CPU are used with mmap enabled - consider using --load-mode none for better performance\n");
+@@ -1466,7 +1467,7 @@ const void * llama_model_loader::load_data_range(const llama_tensor_weight & w,
+ 
+     const void * data = buf;
+ 
+-    if (use_mmap) {
++    if (use_mmap && !llama_iouring_is_enabled()) {
+         data = (const uint8_t *) mappings.at(w.idx)->addr() + w.offs + offs;
+     } else {
+         GGML_ASSERT(buf != nullptr);
+@@ -1632,6 +1633,7 @@ bool llama_model_loader::load_all_data(
+ 
+         const bool from_mapping = use_mmap || lazy.has(cur);
+ 
++
+         if (from_mapping) {
+             const auto & mapping = mappings.at(weight->idx);
+             ggml_backend_buffer_t buf_mmap = nullptr;
+@@ -1650,6 +1652,14 @@ bool llama_model_loader::load_all_data(
+             if (buf_mmap && cur->data == nullptr) {
+                 ggml_backend_tensor_alloc(buf_mmap, cur, data);
+ 
++                if (llama_iouring_is_enabled()) {
++                    int il = -1;
++                    const char * tname = ggml_get_name(cur);
++                    if (tname && sscanf(tname, "blk.%d.", &il) == 1 && il >= 0) {
++                        llama_iouring_update_layer_bounds(il, weight->offs, weight->offs + n_size);
++                    }
++                }
++
+                 // locking a lazy tensor would fault all of it in, which is what lazy avoids
+                 if (lmlocks && !lazy.has(cur)) {
+                     const auto & lmlock = lmlocks->at(weight->idx);
+@@ -1768,8 +1778,11 @@ bool llama_model_loader::load_all_data(
+ 
+     // check if this is the last call and do final cleanup
+     if (size_done >= size_data) {
++        if (llama_iouring_is_enabled()) {
++            llama_iouring_finalize_layers();
++        }
+         // unmap offloaded tensors and metadata
+-        if (use_mmap) {
++        if (use_mmap && !llama_iouring_is_enabled()) {
+             for (uint32_t idx = 0; idx < mappings.size(); idx++) {
+                 const auto & mmap_used = mmaps_used.at(idx);
+                 auto & mapping = mappings.at(idx);
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index b837e27..04e3c1d 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -1,3 +1,4 @@
++#include "llama-io-uring.h"
+ #include "llama-model.h"
+ 
+ #include "llama-arch.h"
+@@ -1428,7 +1429,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+         __func__, load_mode_name);
+ 
+     // build a list of buffer types for the CPU and GPU devices
+-    pimpl->cpu_buft_list = make_cpu_buft_list(devices, params.use_extra_bufts, params.no_host);
++    pimpl->cpu_buft_list = make_cpu_buft_list(devices, params.use_extra_bufts && !llama_iouring_is_enabled(), params.no_host);
+     for (const auto & dev : devices) {
+         buft_list_t buft_list = make_gpu_buft_list(dev.dev, split_mode, tensor_split);
+         // add CPU buffer types as a fallback

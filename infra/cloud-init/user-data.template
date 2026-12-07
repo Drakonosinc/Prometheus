@@ -1,0 +1,46 @@
+#cloud-config
+# Configuración desatendida para VM de Investigación (Prometheus Node)
+
+hostname: prometheus-node
+manage_etc_hosts: true
+
+users:
+  - name: researcher
+    gecos: Prometheus Researcher
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    lock_passwd: false
+    passwd: "$6$rounds=4096$salt$uN4Mh3FhP19f8qJ21u2yN1p6M5Zk.iQZqfP402pQ9B7iGf6oI1w1yK5aR9Z5rW.k5HqW7bL1h2e3r4e5s6e7a" # researcher
+    plain_text_passwd: researcher
+    ssh_authorized_keys:
+      - ${SSH_PUBLIC_KEY}
+
+ssh_pwauth: true
+chpasswd:
+  list: |
+    researcher:researcher
+  expire: false
+
+
+package_update: true
+package_upgrade: false
+
+packages:
+  - qemu-guest-agent
+  - fio
+  - pciutils
+  - htop
+  - iotop
+  - curl
+  - ca-certificates
+
+growpart:
+  mode: auto
+  devices: ['/']
+  ignore_growroot_disabled: false
+
+runcmd:
+  - systemctl enable --now qemu-guest-agent || true
+  - echo "Prometheus VM initialization complete at $(date)" > /var/log/prometheus-init.log
+
+final_message: "Prometheus Research VM is ready after $UPTIME seconds"

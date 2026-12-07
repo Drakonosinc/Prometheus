@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'"
+  >
+  <title>Prometheus OS</title>
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Custom Frameless Titlebar -->
+    <header class="titlebar" id="appTitlebar">
+      <div class="titlebar-left">
+        <button
+          type="button"
+          class="titlebar-action-btn"
+          id="sidebarToggleBtn"
+          title="Mostrar u ocultar barra lateral"
+          aria-label="Mostrar u ocultar barra lateral"
+        >☰</button>
+        <div class="titlebar-brand">
+          <span class="titlebar-brand-glyph">◈</span>
+          <span>PROMETHEUS OS</span>
+        </div>
+      </div>
+
+      <div class="titlebar-center">
+        <div class="status-pill" id="titlebarStatusPill">
+          <span class="status-dot off" id="titlebarStatusDot"></span>
+          <span id="titlebarStatusText">OFF</span>
+        </div>
+        <span class="badge hidden" id="titlebarRegimePill"></span>
+      </div>
+
+      <div class="titlebar-actions">
+        <button
+          type="button"
+          class="titlebar-action-btn"
+          id="telemetryToggleBtn"
+          title="Abrir o cerrar panel de telemetría"
+        >Telemetry</button>
+        <div class="titlebar-window-controls">
+          <button type="button" class="window-btn" id="winMinimizeBtn" aria-label="Minimizar ventana">—</button>
+          <button type="button" class="window-btn" id="winMaximizeBtn" aria-label="Maximizar o restaurar ventana">□</button>
+          <button type="button" class="window-btn window-btn-close" id="winCloseBtn" title="Cerrar y apagar Prometheus OS" aria-label="Cerrar y apagar Prometheus OS">×</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Cyberpunk BIOS / POST Auto-Boot View -->
+    <section class="boot-screen hidden" id="bootView" aria-label="Secuencia de arranque Prometheus OS">
+      <div class="bios-card">
+        <div class="bios-header">
+          <div class="bios-logo">
+            <h1 class="bios-title">PROMETHEUS <span>OS</span> // POST</h1>
+            <p class="bios-subtitle" id="bootSubtitle">Inicializando subsistema operativo de inferencia...</p>
+          </div>
+          <div class="bios-meta">
+            <span class="badge" id="bootModeBadge">MODE: --</span>
+            <span class="badge" id="bootTargetBadge">TARGET: --</span>
+          </div>
+        </div>
+
+        <div class="hw-summary-grid">
+          <div class="hw-card">
+            <span class="hw-label">CPU Host</span>
+            <span class="hw-value" id="bootHwCpu">--</span>
+          </div>
+          <div class="hw-card">
+            <span class="hw-label">RAM Host / Asignada</span>
+            <span class="hw-value" id="bootHwRam">--</span>
+          </div>
+          <div class="hw-card">
+            <span class="hw-label">GPU / VRAM</span>
+            <span class="hw-value" id="bootHwGpu">--</span>
+          </div>
+          <div class="hw-card">
+            <span class="hw-label">WSL2 / ISA</span>
+            <span class="hw-value" id="bootHwWsl">--</span>
+          </div>
+        </div>
+
+        <div class="boot-steps" id="bootSteps">
+          <div class="boot-step" id="bootStepPost"><span>01</span><span>POST Hardware</span></div>
+          <div class="boot-step" id="bootStepVm"><span>02</span><span>Kernel / VM</span></div>
+          <div class="boot-step" id="bootStepSsh"><span>03</span><span>Guest SSH</span></div>
+          <div class="boot-step" id="bootStepModels"><span>04</span><span>Model Discovery</span></div>
+          <div class="boot-step" id="bootStepEngine"><span>05</span><span>llama-server</span></div>
+          <div class="boot-step" id="bootStepReady"><span>06</span><span>READY</span></div>
+        </div>
+
+        <div class="boot-progress">
+          <div class="boot-progress-bar" id="bootProgressBar"></div>
+        </div>
+
+        <div class="boot-console" id="bootConsole" aria-live="polite"></div>
+
+        <div class="boot-error-panel hidden" id="bootErrorPanel" role="alert">
+          <strong id="bootErrorTitle">Error durante el arranque</strong>
+          <div id="bootErrorMessage"></div>
+          <div class="boot-error-actions">
+            <button type="button" class="btn btn-primary" id="bootRetryBtn">Reintentar Arranque</button>
+            <button type="button" class="btn btn-secondary" id="bootOpenBiosBtn">Abrir BIOS / Configuración</button>
+            <button type="button" class="btn btn-secondary hidden" id="bootInstallOsBtn">Instalar SO VM</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- OOBE OS Installer & BIOS Resource Allocation Setup -->
+    <section class="installer-screen hidden" id="installerView" aria-label="Instalador y BIOS de Prometheus OS">
+      <div class="installer-container">
+        <div class="installer-header">
+          <div>
+            <h1 id="installerTitle">Prometheus OS // Instalación &amp; BIOS Setup</h1>
+            <p id="installerSubtitle">Detecta el hardware real del equipo, asigna recursos al subsistema y prepara el entorno.</p>
+          </div>
+          <div class="bios-meta">
+            <button type="button" class="btn btn-ghost hidden" id="installerBackBtn">Volver</button>
+            <button type="button" class="btn btn-secondary" id="installerRefreshHwBtn">Re-detectar Hardware</button>
+          </div>
+        </div>
+
+        <div class="hw-summary-grid">
+          <div class="hw-card">
+            <span class="hw-label">Procesador</span>
+            <span class="hw-value" id="instHwCpu">--</span>
+          </div>
+          <div class="hw-card">
+            <span class="hw-label">Núcleos / ISA</span>
+            <span class="hw-value" id="instHwCores">--</span>
+          </div>
+          <div class="hw-card">
+            <span class="hw-label">RAM Host</span>
+            <span class="hw-value" id="instHwRam">--</span>
+          </div>
+          <div class="hw-card">
+            <span class="hw-label">GPUs</span>
+            <span class="hw-value" id="instHwGpu">--</span>
+          </div>
+          <div class="hw-card">
+            <span class="hw-label">WSL2 Distros</span>
+            <span class="hw-value" id="instHwWsl">--</span>
+          </div>
+        </div>
+
+        <div class="mode-tabs" role="tablist" aria-label="Modo de ejecución">
+          <button type="button" class="mode-tab" id="modeTabVm" role="tab" data-mode="vm">VM Aislada (QEMU/KVM)</button>
+          <button type="button" class="mode-tab" id="modeTabNative" role="tab" data-mode="native">Motor Nativo Local</button>
+          <button type="button" class="mode-tab" id="modeTabAttach" role="tab" data-mode="attach">Servidor Externo</button>
+        </div>
+
+        <div class="preset-cards" id="presetCardsSection">
+          <button type="button" class="preset-card" id="presetAdaptiveBtn" data-preset="adaptive">
+            <span class="preset-card-title">Adaptativo</span>
+            <span class="preset-card-desc">Asigna RAM y vCPUs/hilos automáticamente según el hardware real detectado.</span>
+            <span class="preset-badge">Recomendado</span>
+          </button>
+          <button type="button" class="preset-card" id="presetExtremeBtn" data-preset="extreme_lab">
+            <span class="preset-card-title">Laboratorio Extremo</span>
+            <span class="preset-card-desc">8 GiB RAM, 6 vCPUs pineados, 0 VRAM, HDD 160 MiB/s · 150 IOPS y HugePages.</span>
+            <span class="preset-badge">8 GiB · 0 VRAM · HDD</span>
+          </button>
+          <button type="button" class="preset-card" id="presetCustomBtn" data-preset="custom">
+            <span class="preset-card-title">Personalizado</span>
+            <span class="preset-card-desc">Control manual completo sobre asignación de memoria, CPU, discos y rutas.</span>
+            <span class="preset-badge">Manual</span>
+          </button>
+        </div>
+
+        <!-- VM Configuration Section -->
+        <div id="installerVmSection">
+          <div class="form-grid">
+            <div class="slider-group">
+              <div class="slider-header">
+                <label for="vmRamSlider">RAM asignada a la VM</label>
+                <span class="slider-value" id="vmRamValue">8.0 GiB (8192 MiB)</span>
+              </div>
+              <input type="range" class="slider-input" id="vmRamSlider" min="2048" max="32768" step="512">
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-header">
+                <label for="vmVcpusSlider">Núcleos vCPU</label>
+                <span class="slider-value" id="vmVcpusValue">6 vCPUs</span>
+              </div>
+              <input type="range" class="slider-input" id="vmVcpusSlider" min="1" max="32" step="1">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="vmDistroInput">Distribución WSL2</label>
+              <input type="text" class="input-field" id="vmDistroInput" placeholder="Ubuntu-22.04">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="vmWslDirInput">Directorio WSL2 ext4</label>
+              <input type="text" class="input-field" id="vmWslDirInput" placeholder="/root/prometheus">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="vmApiPortInput">Puerto API llama-server</label>
+              <input type="number" class="input-field" id="vmApiPortInput" min="1024" max="65535" step="1">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="vmSshPortInput">Puerto SSH Guest</label>
+              <input type="number" class="input-field" id="vmSshPortInput" min="1024" max="65535" step="1">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="vmBinRamaAInput">Motor de inferencia principal</label>
+              <input type="text" class="input-field" id="vmBinRamaAInput" placeholder="/home/researcher/llama_prism_p250/build/bin/llama-server">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="vmBinRamaBInput">Motor alternativo (Streaming Disco, opcional)</label>
+              <input type="text" class="input-field" id="vmBinRamaBInput" placeholder="/home/researcher/llama-server-iouring">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="vmModelDirsInput">Directorios de modelos GGUF en Guest (coma)</label>
+              <input type="text" class="input-field" id="vmModelDirsInput" placeholder="/home/researcher/models, /opt/models">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="vmSelectedModelInput">Modelo .gguf inicial en Guest (opcional)</label>
+              <input type="text" class="input-field" id="vmSelectedModelInput" placeholder="Auto-descubrir en directorios guest">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="vmDraftModelInput">Modelo draft especulativo en Guest (opcional)</label>
+              <input type="text" class="input-field" id="vmDraftModelInput" placeholder="/home/researcher/models/draft.gguf">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="vmPinningInput">Pinning de vCPUs (ej. 0,2,4,6,8,10)</label>
+              <input type="text" class="input-field" id="vmPinningInput" placeholder="Automático si vacío">
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <label class="toggle-row" for="vmThrottleToggle">
+              <span>Limitar disco virtual (HDD 160 MiB/s · 150 IOPS)</span>
+              <input type="checkbox" id="vmThrottleToggle">
+            </label>
+
+            <label class="toggle-row" for="vmHugepagesToggle">
+              <span>Activar 1 GiB HugePages en WSL2</span>
+              <input type="checkbox" id="vmHugepagesToggle">
+            </label>
+
+            <div class="input-group" id="vmBpsGroup">
+              <label class="input-label" for="vmBpsInput">Throttle Bytes/s (BPS_TOTAL)</label>
+              <input type="number" class="input-field" id="vmBpsInput" min="1048576" step="1048576">
+            </div>
+
+            <div class="input-group" id="vmIopsGroup">
+              <label class="input-label" for="vmIopsInput">Throttle IOPS (IOPS_TOTAL)</label>
+              <input type="number" class="input-field" id="vmIopsInput" min="10" step="10">
+            </div>
+          </div>
+
+          <div class="prereq-alert" id="vmInspectBox">
+            <div id="vmInspectSummary">
+              Haz clic en «Verificar Entorno VM» para inspeccionar WSL2, /dev/kvm, QEMU y discos existentes sin despertar WSL2 automáticamente.
+            </div>
+            <div class="flag-chips" id="vmPrereqBadges">
+              <span class="flag-chip" id="badgeWsl">WSL2: Sin verificar</span>
+              <span class="flag-chip" id="badgeKvm">/dev/kvm: Sin verificar</span>
+              <span class="flag-chip" id="badgeQemu">QEMU: Sin verificar</span>
+              <span class="flag-chip" id="badgeDisk">prometheus-disk.qcow2: Sin verificar</span>
+            </div>
+            <div>
+              <button type="button" class="btn btn-secondary" id="vmInspectBtn">Verificar Entorno VM (WSL2 / KVM / Disco)</button>
+            </div>
+          </div>
+
+          <div class="install-progress-log hidden" id="installProgressLog" aria-live="polite"></div>
+        </div>
+
+        <!-- Native Host Configuration Section -->
+        <div class="hidden" id="installerNativeSection">
+          <div class="form-grid">
+            <div class="slider-group">
+              <div class="slider-header">
+                <label for="nativeRamSlider">Presupuesto blando de RAM</label>
+                <span class="slider-value" id="nativeRamValue">8 GiB</span>
+              </div>
+              <input type="range" class="slider-input" id="nativeRamSlider" min="2" max="64" step="0.5">
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-header">
+                <label for="nativeThreadsSlider">Hilos de CPU</label>
+                <span class="slider-value" id="nativeThreadsValue">4 threads</span>
+              </div>
+              <input type="range" class="slider-input" id="nativeThreadsSlider" min="1" max="32" step="1">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="nativeGpuLayersInput">GPU Layers (-ngl)</label>
+              <input type="number" class="input-field" id="nativeGpuLayersInput" min="0" max="999" step="1">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="nativeApiPortInput">Puerto API local</label>
+              <input type="number" class="input-field" id="nativeApiPortInput" min="1024" max="65535" step="1">
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="nativeBinaryInput">Ruta al binario llama-server</label>
+              <div class="composer-controls-left">
+                <input type="text" class="input-field" id="nativeBinaryInput" placeholder="C:\...\llama-server.exe">
+                <button type="button" class="btn btn-secondary" id="nativeBrowseBinaryBtn">Examinar</button>
+              </div>
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="nativeModelDirsInput">Carpetas locales de modelos .gguf (coma)</label>
+              <div class="composer-controls-left">
+                <input type="text" class="input-field" id="nativeModelDirsInput" placeholder="D:\Models">
+                <button type="button" class="btn btn-secondary" id="nativeBrowseDirBtn">Añadir Carpeta</button>
+              </div>
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="nativeSelectedModelInput">Modelo .gguf seleccionado (opcional)</label>
+              <div class="composer-controls-left">
+                <input type="text" class="input-field" id="nativeSelectedModelInput" placeholder="Auto-descubrir en carpetas">
+                <button type="button" class="btn btn-secondary" id="nativeBrowseModelBtn">Elegir .gguf</button>
+              </div>
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="nativeDraftModelInput">Modelo draft especulativo .gguf (opcional)</label>
+              <div class="composer-controls-left">
+                <input type="text" class="input-field" id="nativeDraftModelInput" placeholder="Opcional">
+                <button type="button" class="btn btn-secondary" id="nativeBrowseDraftBtn">Elegir Draft</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- External Attach Section -->
+        <div class="hidden" id="installerAttachSection">
+          <div class="form-grid">
+            <div class="input-group">
+              <label class="input-label" for="attachServerUrlInput">URL del servidor llama-server / OpenAI-compatible</label>
+              <input type="url" class="input-field" id="attachServerUrlInput" placeholder="http://127.0.0.1:8080">
+            </div>
+          </div>
+        </div>
+
+        <div class="prereq-alert error hidden" id="installerErrorAlert" role="alert"></div>
+
+        <div class="installer-actions">
+          <button type="button" class="btn btn-secondary hidden" id="installerSaveOnlyBtn">Guardar Cambios</button>
+          <button type="button" class="btn btn-secondary hidden" id="installerReinstallVmBtn">Reinstalar Prometheus OS desde cero (provision.sh)</button>
+          <button type="button" class="btn btn-primary" id="installerPrimaryBtn">Instalar y Arrancar Prometheus OS</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Antigravity-Inspired 3-Pane Chat Workspace -->
+    <main class="workspace hidden" id="chatWorkspace">
+      <aside class="sidebar" id="chatSidebar" aria-label="Navegación y sesiones">
+        <div class="sidebar-header">
+          <button type="button" class="btn new-chat-btn" id="newSessionBtn">+ Nueva Sesión</button>
+        </div>
+
+        <nav class="sidebar-nav">
+          <button type="button" class="sidebar-nav-btn" id="openModelsBtn">◫ Modelos (GGUF)</button>
+        </nav>
+
+        <div class="sidebar-section-label">Sesiones</div>
+        <div class="session-list" id="sessionList"></div>
+
+        <div class="sidebar-footer">
+          <button type="button" class="sidebar-nav-btn" id="openBiosBtn">⚙ Configuración &amp; Hardware</button>
+        </div>
+      </aside>
+
+      <section class="chat-main" id="chatMain">
+        <div class="chat-header">
+          <span class="chat-header-title" id="chatHeaderTitle">Nueva Sesión</span>
+          <div class="composer-controls-right">
+            <span class="badge" id="chatHeaderModelBadge">Sin modelo</span>
+          </div>
+        </div>
+
+        <div class="chat-banner hidden" id="chatBanner" role="status">
+          <span id="chatBannerText"></span>
+          <button type="button" class="btn btn-secondary" id="chatBannerActionBtn">Configurar</button>
+        </div>
+
+        <div class="chat-thread" id="chatThread"></div>
+
+        <div class="composer-wrapper">
+          <div class="composer-shell">
+            <textarea
+              class="composer-textarea"
+              id="composerInput"
+              rows="1"
+              placeholder="Pregunta a Prometheus OS... (Enter envía, Shift+Enter nueva línea)"
+            ></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-controls-left">
+                <select class="model-select" id="composerModelSelect" aria-label="Seleccionar modelo GGUF"></select>
+                <span class="rama-badge" id="composerRegimeBadge">--</span>
+              </div>
+              <div class="composer-controls-right">
+                <button type="button" class="composer-stop-btn hidden" id="composerStopBtn">Detener</button>
+                <button type="button" class="composer-send-btn" id="composerSendBtn">Enviar →</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Collapsible Right Kernel & Telemetry Drawer -->
+      <aside class="telemetry-drawer collapsed" id="telemetryDrawer" aria-label="Cajón de kernel y telemetría">
+        <div class="drawer-header">
+          <span>Kernel &amp; Telemetry</span>
+          <button type="button" class="btn btn-ghost" id="drawerCloseBtn" aria-label="Cerrar telemetría">×</button>
+        </div>
+
+        <div class="drawer-body">
+          <div class="drawer-section">
+            <div class="drawer-section-title">Subsistema y Host</div>
+            <div class="telemetry-grid">
+              <div class="telemetry-stat">
+                <span class="telemetry-stat-label">Modo / Estado</span>
+                <span class="telemetry-stat-value" id="telModeState">--</span>
+              </div>
+              <div class="telemetry-stat">
+                <span class="telemetry-stat-label">RAM Host</span>
+                <span class="telemetry-stat-value" id="telHostRam">--</span>
+              </div>
+              <div class="telemetry-stat">
+                <span class="telemetry-stat-label">RAM Asignada</span>
+                <span class="telemetry-stat-value" id="telAllocRam">--</span>
+              </div>
+              <div class="telemetry-stat">
+                <span class="telemetry-stat-label">CPU Host</span>
+                <span class="telemetry-stat-value" id="telCpuLoad">--</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="drawer-section">
+            <div class="drawer-section-title">Rendimiento Real (tok/s)</div>
+            <div class="sparkline-box" id="telSparklineBox">
+              <div id="telTokValue">Sin muestras aún</div>
+              <svg id="telSparklineSvg" viewBox="0 0 260 44" width="100%" height="44" aria-label="Historial tok/s"></svg>
+            </div>
+          </div>
+
+          <div class="drawer-section">
+            <div class="drawer-section-title">Modo de Memoria y Parámetros</div>
+            <div class="flag-chips" id="telFlagChips"></div>
+          </div>
+
+          <div class="drawer-section">
+            <div class="drawer-section-title">Consola del Subsistema</div>
+            <div class="kernel-logs" id="telKernelLogs" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <div class="drawer-controls">
+          <button type="button" class="btn btn-secondary" id="drawerRebootBtn">Reiniciar SO</button>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Models & Hot-Swap Modal -->
+    <div
+      class="modal-backdrop hidden"
+      id="modelsModal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modelsModalTitle"
+    >
+      <div class="modal-panel">
+        <div class="modal-header">
+          <h2 id="modelsModalTitle">Modelos GGUF &amp; Hot-Swap</h2>
+          <button type="button" class="btn btn-ghost" id="modelsModalCloseBtn" aria-label="Cerrar modal de modelos">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="prereq-alert hidden" id="modelsModalStatus"></div>
+          <div id="modelsModalList"></div>
+          <div class="input-group">
+            <label class="input-label" for="modelsCustomPathInput">Ruta manual de modelo .gguf (y opcional draft -md)</label>
+            <input type="text" class="input-field" id="modelsCustomPathInput" placeholder="/home/researcher/models/modelo.gguf">
+            <input type="text" class="input-field" id="modelsDraftPathInput" placeholder="Opcional: ruta a modelo draft especulativo (.gguf)">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="modelsRescanBtn">Re-escanear Locales</button>
+          <button type="button" class="btn btn-primary" id="modelsLoadCustomBtn">Cargar Ruta Manual</button>
+          <button type="button" class="btn btn-ghost" id="modelsModalDoneBtn">Cerrar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Zero-Leakage Shutdown Overlay -->
+    <div
+      class="shutdown-overlay hidden"
+      id="shutdownOverlay"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="shutdownOverlayTitle"
+    >
+      <div class="shutdown-card">
+        <h2 id="shutdownOverlayTitle">Apagando Prometheus OS (Zero-Leakage)</h2>
+        <div class="shutdown-steps">
+          <div class="shutdown-step" id="shutdownStepEngine">
+            <span>Deteniendo llama-server</span>
+            <span id="shutdownStepEngineState">Pendiente</span>
+          </div>
+          <div class="shutdown-step" id="shutdownStepStopVm">
+            <span>Ejecutando ./stop_vm.sh</span>
+            <span id="shutdownStepStopVmState">Pendiente</span>
+          </div>
+          <div class="shutdown-step" id="shutdownStepFstrim">
+            <span>Descartando bloques (/sbin/fstrim -v /)</span>
+            <span id="shutdownStepFstrimState">Pendiente</span>
+          </div>
+          <div class="shutdown-step" id="shutdownStepWsl">
+            <span>Apagando WSL2 (wsl --shutdown)</span>
+            <span id="shutdownStepWslState">Pendiente</span>
+          </div>
+        </div>
+        <div class="install-progress-log" id="shutdownLogBox" aria-live="polite"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./markdown.js"></script>
+  <script src="./bootView.js"></script>
+  <script src="./installerView.js"></script>
+  <script src="./chatView.js"></script>
+  <script src="./telemetryDrawer.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

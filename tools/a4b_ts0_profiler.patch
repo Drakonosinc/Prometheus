@@ -1,0 +1,102 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -3198,6 +3198,25 @@
+     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
+ #endif
+ 
++    // Prometheus A4b: opt-in per-op microsecond profiler (A4B_PROFILE_OPS=1). Zero overhead when unset.
++    static int a4b_prof_mode = -1;
++    if (a4b_prof_mode < 0) {
++        const char * e = getenv("A4B_PROFILE_OPS");
++        a4b_prof_mode = (e && atoi(e) != 0) ? 1 : 0;
++    }
++    const bool a4b_prof = (a4b_prof_mode != 0 && state->ith == 0);
++    int64_t a4b_op_us[GGML_OP_COUNT];
++    int32_t a4b_op_cnt[GGML_OP_COUNT];
++    int64_t a4b_mm_type_us[4]  = {0, 0, 0, 0}; // 0:PTQ1_0, 1:PQ2_0, 2:BF16, 3:OTHER
++    int32_t a4b_mm_type_cnt[4] = {0, 0, 0, 0};
++    int64_t a4b_fused_us = 0, a4b_barrier_us = 0, a4b_graph_t0 = 0;
++    int32_t a4b_fused_cnt = 0, a4b_barrier_cnt = 0;
++    if (a4b_prof) {
++        memset(a4b_op_us, 0, sizeof(a4b_op_us));
++        memset(a4b_op_cnt, 0, sizeof(a4b_op_cnt));
++        a4b_graph_t0 = ggml_time_us();
++    }
++
+     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
+         struct ggml_tensor * node = cgraph->nodes[node_n];
+ 
+@@ -3210,13 +3229,34 @@
+             continue;
+         }
+ 
++        const int64_t a4b_t0 = a4b_prof ? ggml_time_us() : 0;
++
+         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
+         // Try fused ops, fall back to normal compute
+         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
+         if (n_fused > 0) {
++            if (a4b_prof) {
++                a4b_fused_us += ggml_time_us() - a4b_t0;
++                a4b_fused_cnt++;
++            }
+             node_n += n_fused;
+         } else {
+             ggml_compute_forward(&params, node);
++            if (a4b_prof) {
++                const int64_t dt = ggml_time_us() - a4b_t0;
++                if (node->op >= 0 && node->op < GGML_OP_COUNT) {
++                    a4b_op_us[node->op] += dt;
++                    a4b_op_cnt[node->op]++;
++                }
++                if (node->op == GGML_OP_MUL_MAT && node->src[0] != NULL) {
++                    int bucket = 3;
++                    if (node->src[0]->type == GGML_TYPE_PTQ1_0) bucket = 0;
++                    else if (node->src[0]->type == GGML_TYPE_PQ2_0) bucket = 1;
++                    else if (node->src[0]->type == GGML_TYPE_BF16) bucket = 2;
++                    a4b_mm_type_us[bucket] += dt;
++                    a4b_mm_type_cnt[bucket]++;
++                }
++            }
+         }
+ 
+         if (state->ith == 0 && cplan->abort_callback &&
+@@ -3226,8 +3266,37 @@
+         }
+ 
+         if (node_n + 1 < cgraph->n_nodes) {
++            const int64_t a4b_tb0 = a4b_prof ? ggml_time_us() : 0;
+             ggml_barrier(state->threadpool);
++            if (a4b_prof) {
++                a4b_barrier_us += ggml_time_us() - a4b_tb0;
++                a4b_barrier_cnt++;
++            }
+         }
++    }
++
++    if (a4b_prof && cgraph->n_nodes > 50) {
++        static int a4b_graph_idx = 0;
++        const int64_t total_us = ggml_time_us() - a4b_graph_t0;
++        fprintf(stderr,
++                "[A4B_PROF_GRAPH] {\"graph\":%d,\"n_nodes\":%d,\"nth\":%d,\"total_ms\":%.3f,"
++                "\"barrier_ms\":%.3f,\"barrier_cnt\":%d,\"fused_ms\":%.3f,\"fused_cnt\":%d,"
++                "\"mm_ptq1_ms\":%.3f,\"mm_ptq1_cnt\":%d,\"mm_pq2_ms\":%.3f,\"mm_pq2_cnt\":%d,"
++                "\"mm_bf16_ms\":%.3f,\"mm_bf16_cnt\":%d,\"mm_other_ms\":%.3f,\"mm_other_cnt\":%d,\"ops\":{",
++                a4b_graph_idx++, cgraph->n_nodes, params.nth, total_us / 1000.0,
++                a4b_barrier_us / 1000.0, a4b_barrier_cnt, a4b_fused_us / 1000.0, a4b_fused_cnt,
++                a4b_mm_type_us[0] / 1000.0, a4b_mm_type_cnt[0], a4b_mm_type_us[1] / 1000.0, a4b_mm_type_cnt[1],
++                a4b_mm_type_us[2] / 1000.0, a4b_mm_type_cnt[2], a4b_mm_type_us[3] / 1000.0, a4b_mm_type_cnt[3]);
++        bool first = true;
++        for (int op = 0; op < GGML_OP_COUNT; ++op) {
++            if (a4b_op_cnt[op] > 0) {
++                fprintf(stderr, "%s\"%s\":[%.3f,%d]",
++                        first ? "" : ",", ggml_op_name((enum ggml_op) op),
++                        a4b_op_us[op] / 1000.0, a4b_op_cnt[op]);
++                first = false;
++            }
++        }
++        fprintf(stderr, "}}\n");
+     }
+ 
+ #ifdef GGML_USE_OPENMP

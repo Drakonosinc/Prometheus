@@ -1,0 +1,78 @@
+# ==============================================================================
+# Prometheus: .gitignore
+# ==============================================================================
+
+# Virtual Machine Images & Disks
+*.qcow2
+*.iso
+*.img
+*.raw
+*.vmdk
+*.vhdx
+cidata.iso
+prometheus-disk.qcow2
+debian-*.qcow2
+
+# Cloud-Init generated files (keep .template)
+cloud-init/user-data
+
+# SSH Keys and Credentials
+id_rsa_prometheus
+id_rsa_prometheus.pub
+id_rsa*
+*.pem
+*.key
+
+# Compiled Objects and Binaries
+*.o
+*.obj
+*.so
+*.dylib
+*.a
+*.dll
+*.exe
+build/
+bin/
+
+# Specific Prometheus compiled binaries
+io_uring_bench
+dip_layer_sweep
+llama-io-uring-v2
+bench_blocks
+
+# Machine Learning Models & Weights
+*.gguf
+*.bin
+models/
+
+# Benchmark Outputs, Temporary Files & Logs
+*.log
+*.pid
+qemu.pid
+*.tmp
+*.dat
+*.out
+results/
+bench_results/
+fio_*.json
+
+# Operating System & IDE Files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*~
+__pycache__/
+*.pyc
+*.pyo
+
+scratch/
+.worktrees/
+.superpowers/
+
+# Desktop (Electron)
+desktop/node_modules/
+desktop/dist/
+Prometheus OS.lnk
