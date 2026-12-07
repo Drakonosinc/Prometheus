@@ -100,9 +100,20 @@ Prometheus/
 
 ### Hardware inspection & Desktop UI launch
 ```bash
+# 1. Inspect local CPU/RAM/WSL capabilities
 python prometheus.py probe
+
+# 2. Install Desktop UI dependencies (Electron) and launch
+npm --prefix desktop install
 python prometheus.py desktop
 ```
+
+*(Optional, Windows)* Create a desktop shortcut (`Prometheus OS.lnk`) with the app icon:
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop/scripts/create-shortcut.ps1
+```
+
+> **Note:** For live model inference, provide a local `.gguf` model and a `llama-server` backend (native binary, attach to an existing server, or provision the 8 GiB VM via the built-in OOBE installer / WSL2).
 
 ### WSL2 sync (native ext4) & VM lifecycle
 ```bash
