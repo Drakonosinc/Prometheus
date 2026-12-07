@@ -20,3 +20,6 @@ cloud-init/user-data.template text eol=lf
 # Windows scripts
 *.bat text eol=crlf
 *.ps1 text eol=crlf
+
+# Exclude desktop test suite from GitHub Linguist language statistics
+desktop/tests/** linguist-detectable=false
