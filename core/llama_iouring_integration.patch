@@ -1,5 +1,41 @@
+diff --git a/common/common.cpp b/common/common.cpp
+index d162a3880..b0e238143 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -8,6 +8,11 @@
+ #include "llama.h"
+ #include "sampling.h"
+ #include "speculative.h"
++#if __has_include("llama-io-uring.h")
++#include "llama-io-uring.h"
++#else
++#include "../src/llama-io-uring.h"
++#endif
+ #include "unicode.h"
+ 
+ #include <algorithm>
+@@ -1722,10 +1727,17 @@ struct llama_context_params common_context_params_to_llama(const common_params &
+     cparams.n_ctx             = params.n_ctx;
+     cparams.n_seq_max         = params.n_parallel;
+     cparams.n_rs_seq          = params.speculative.need_n_rs_seq();
++    if (cparams.n_rs_seq == 0 && (llama_iouring_is_enabled() || llama_specexec_is_enabled())) {
++        const char * env_rs = getenv("LLAMA_RS_SEQ");
++        int rs_seq = env_rs ? atoi(env_rs) : 8;
++        if (rs_seq <= 0) rs_seq = 8;
++        if (rs_seq > 12) rs_seq = 12; // Strictly bounded to prevent DRAM OOM
++        cparams.n_rs_seq = (uint32_t)rs_seq;
++    }
+     cparams.n_outputs_max     = std::max(params.n_outputs_max, 0);
+     cparams.n_outputs_max_per_seq = std::max(params.n_outputs_max_per_seq, 0);
+-    cparams.n_batch           = params.n_batch;
+-    cparams.n_ubatch          = params.n_ubatch;
++    cparams.n_batch           = std::max(params.n_batch,  (int32_t)(cparams.n_rs_seq + 1));
++    cparams.n_ubatch          = std::max(params.n_ubatch, (int32_t)(cparams.n_rs_seq + 1));
+     cparams.n_threads         = params.cpuparams.n_threads;
+     cparams.n_threads_batch   = params.cpuparams_batch.n_threads == -1 ?
+                                 params.cpuparams.n_threads : params.cpuparams_batch.n_threads;
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 221e14f..9fcae20 100644
+index 221e14f7f..23da8a319 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -34,6 +34,7 @@ add_library(llama
@@ -10,17 +46,23 @@ index 221e14f..9fcae20 100644
              llama-model-loader.cpp
              llama-model-saver.cpp
              llama-model.cpp
-@@ -58,7 +59,7 @@ target_include_directories(llama PRIVATE . ${CMAKE_CURRENT_BINARY_DIR})
+@@ -58,7 +59,13 @@ target_include_directories(llama PRIVATE . ${CMAKE_CURRENT_BINARY_DIR})
  target_include_directories(llama PUBLIC ../include)
  target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
  
 -target_link_libraries(llama PUBLIC ggml)
-+target_link_libraries(llama PUBLIC ggml uring)
++find_library(PROMETHEUS_URING_LIB uring REQUIRED)
++find_library(PROMETHEUS_OPENBLAS_LIB openblas REQUIRED)
++find_path(PROMETHEUS_CBLAS_INCLUDE_DIR cblas.h PATH_SUFFIXES openblas)
++if (PROMETHEUS_CBLAS_INCLUDE_DIR)
++    target_include_directories(llama PRIVATE ${PROMETHEUS_CBLAS_INCLUDE_DIR})
++endif()
++target_link_libraries(llama PUBLIC ggml ${PROMETHEUS_URING_LIB} ${PROMETHEUS_OPENBLAS_LIB})
  
  if (BUILD_SHARED_LIBS)
      set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index c1ef12f..8a64b24 100644
+index c1ef12f56..1336df1af 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,3 +1,4 @@
@@ -50,7 +92,7 @@ index c1ef12f..8a64b24 100644
      // wait for any pending asynchronous copies into the output buffers before they are freed
      synchronize();
  
-@@ -1391,6 +1400,16 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1391,6 +1400,19 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
      }
  
@@ -71,7 +113,7 @@ index c1ef12f..8a64b24 100644
      if (status != GGML_STATUS_SUCCESS) {
          LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
 diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
-index 4d183cb..9754f40 100644
+index 4d183cbc9..9754f400b 100644
 --- a/src/llama-mmap.cpp
 +++ b/src/llama-mmap.cpp
 @@ -1,3 +1,4 @@
@@ -102,7 +144,7 @@ index 4d183cb..9754f40 100644
              if (munmap((char *) addr + frag.first, frag.second - frag.first)) {
                  LLAMA_LOG_WARN("warning: munmap failed: %s\n", strerror(errno));
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index 91bb5e7..d2949ad 100644
+index 91bb5e7cc..d2949ad97 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
 @@ -1,3 +1,4 @@
@@ -165,7 +207,7 @@ index 91bb5e7..d2949ad 100644
                  const auto & mmap_used = mmaps_used.at(idx);
                  auto & mapping = mappings.at(idx);
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index b837e27..04e3c1d 100644
+index b837e2765..04e3c1d0e 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -1,3 +1,4 @@

@@ -8,8 +8,8 @@ This repository includes modified upstream code and patches targeting third-part
 
 - **Repository:** https://github.com/ggml-org/llama.cpp
 - **Components in Prometheus:**
-  - `common/common.cpp` is a modified derivative of `llama.cpp`'s `common/common.cpp` (with `llama-io-uring.h` integration).
-  - Integration patches under `core/` and `tools/` target `llama.cpp` and `ggml`.
+  - `core/llama_iouring_integration.patch` targets `ggml-org/llama.cpp` commit `0afb805b1` (`common/common.cpp`, `src/CMakeLists.txt`, `src/llama-context.cpp`, `src/llama-mmap.cpp`, `src/llama-model-loader.cpp`, `src/llama-model.cpp`).
+  - `core/` and `tools/` integration patches extend `llama.cpp` and `ggml` runtime interfaces.
 - **License:** MIT License
 
 ```text
@@ -40,5 +40,5 @@ SOFTWARE.
 
 ## 2. PrismML `llama.cpp` Fork (`origin/prism`)
 
-- **Role in Prometheus:** Upstream base commit (`origin/prism`) targeted by the Branch A ternary (`PQ2_0` / `PTQ1_0`) optimization and profiling patches in `tools/` (`a4a_ext_sgemm_fusion.patch`, `a4b_tinyblas_ptq1_avx.patch`, `a4b_cpu_gdn_replay.patch`, `a4b_ts0_profiler.patch`).
+- **Role in Prometheus:** Upstream base commit (`origin/prism` commit `d12ca13bb9f2136c8e03bfceccf20b06d115fc52`) targeted by the Branch A ternary (`PQ2_0` / `PTQ1_0`) optimization and profiling patches in `tools/` (`a4a_ext_sgemm_fusion.patch`, `a4b_tinyblas_ptq1_avx.patch`, `a4b_cpu_gdn_replay.patch`, `a4b_ts0_profiler.patch`).
 - **License:** Derivative of `ggml-org/llama.cpp` (MIT License).

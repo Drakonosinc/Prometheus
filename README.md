@@ -75,7 +75,6 @@ Prometheus/
 ├── THIRD_PARTY_LICENSES.md         # Upstream llama.cpp & PrismML attributions
 ├── README.md                       # Main documentation and audited metrics
 ├── prometheus.py                   # Adaptive CLI (probe / launch / eval / desktop)
-├── common/                         # Shared C++ runtime utilities
 ├── core/                           # C++ io_uring O_DIRECT engine + llama.cpp patches
 ├── desktop/                        # Electron desktop app (Prometheus OS)
 ├── infra/
@@ -116,6 +115,34 @@ powershell -ExecutionPolicy Bypass -File desktop/scripts/create-shortcut.ps1
 
 > **Note:** For live model inference, provide a local `.gguf` model and a `llama-server` backend (native binary, attach to an existing server, or provision the 8 GiB VM via the built-in OOBE installer / WSL2).
 
+### Building from Source (Pinned Upstream Commits)
+
+#### Branch A — AVX2 Ternary (`Ternary-Bonsai-2-27B` / `PTQ1_0` / `GDN Replay`)
+```bash
+git clone https://github.com/PrismML-Eng/llama.cpp.git llama_prism
+cd llama_prism
+git checkout d12ca13bb9f2136c8e03bfceccf20b06d115fc52   # origin/prism
+git apply /path/to/Prometheus/tools/a4a_ext_sgemm_fusion.patch
+git apply /path/to/Prometheus/tools/a4b_tinyblas_ptq1_avx.patch
+git apply /path/to/Prometheus/tools/a4b_cpu_gdn_replay.patch
+git apply /path/to/Prometheus/tools/a4b_ts0_profiler.patch
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j --target llama-cli llama-server llama-bench
+```
+
+#### Branch B — Out-of-Core `io_uring` + `O_DIRECT` (Linux x86-64)
+Requires `liburing-dev` and `libopenblas-dev`:
+```bash
+git clone https://github.com/ggml-org/llama.cpp.git llama_iouring
+cd llama_iouring
+git checkout 0afb805b1
+cp /path/to/Prometheus/core/llama-io-uring.cpp src/llama-io-uring.cpp
+cp /path/to/Prometheus/core/llama-io-uring.h   include/llama-io-uring.h
+git apply /path/to/Prometheus/core/llama_iouring_integration.patch
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j --target llama-completion llama-server
+```
+
 ### WSL2 sync (native ext4) & VM lifecycle
 ```bash
 # From the repository mounted inside WSL2:
@@ -151,7 +178,7 @@ npm --prefix desktop test
 
 Distributed under the **MIT** License. See [LICENSE](LICENSE) for details.
 
-`common/common.cpp` is derived from [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) (`Copyright (c) 2023-2026 The ggml authors`, MIT License), and Branch A patches target PrismML's `llama.cpp` fork (`origin/prism`). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full upstream copyright notices and license terms.
+Patches under `core/` target [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) (commit `0afb805b1`, `Copyright (c) 2023-2026 The ggml authors`, MIT License), and Branch A patches under `tools/` target PrismML's `llama.cpp` fork (`origin/prism` commit `d12ca13bb9f2136c8e03bfceccf20b06d115fc52`). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full upstream copyright notices and license terms.
 
 ---
 
