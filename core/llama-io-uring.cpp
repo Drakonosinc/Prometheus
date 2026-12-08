@@ -127,6 +127,7 @@ static std::atomic<int> g_cold_blocks_read_pass{0};
 static std::atomic<size_t> g_active_blocks_submitted{0};
 static std::atomic<size_t> g_active_blocks_consumed{0};
 static std::atomic<bool> g_prefix_loaded{false};
+static std::atomic<bool> g_io_error{false};
 static double g_last_pass_streaming_sec = 0.0;
 static double s_layer_start_times[128] = {0};
 
@@ -221,6 +222,33 @@ static size_t pread_to_model(int fd, size_t file_offset, size_t bytes) {
         }
     }
     return rd;
+}
+
+static ssize_t pread_exact(int fd, void * dst, size_t nbytes, off_t offset) {
+    size_t total = 0;
+    while (total < nbytes) {
+        ssize_t n = pread(fd, (char *)dst + total, nbytes - total, offset + (off_t)total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) {
+            break; // unexpected EOF
+        }
+        total += (size_t)n;
+    }
+    return (ssize_t)total;
+}
+
+static size_t layer_cold_start(const layer_bounds & lb) {
+    size_t ffn_first = (size_t)-1;
+    if (lb.ffn_gate_offs > 0 && lb.ffn_gate_offs < ffn_first) ffn_first = lb.ffn_gate_offs;
+    if (lb.ffn_up_offs   > 0 && lb.ffn_up_offs   < ffn_first) ffn_first = lb.ffn_up_offs;
+    if (lb.ffn_down_offs > 0 && lb.ffn_down_offs < ffn_first) ffn_first = lb.ffn_down_offs;
+    if (ffn_first != (size_t)-1) {
+        return ffn_first;
+    }
+    return lb.start_offs + lb.attn_hot;
 }
 
 // Inicialización de proyecciones SVD Gate-First (r=32)
@@ -590,13 +618,14 @@ public:
         const char * env_zero = getenv("LLAMA_ZERO_FILL_COLD");
         bool is_zero_fill = (env_zero && (strcmp(env_zero, "1") == 0 || strcmp(env_zero, "true") == 0 || strcmp(env_zero, "TRUE") == 0));
 
-        // Rango completo de pesos fríos de la capa (FFN: down, gate, up)
-        size_t c_start = (lb.ffn_down_offs > 0) ? lb.ffn_down_offs : (lb.start_offs + lb.attn_hot);
+        // Rango completo de pesos fríos de la capa (FFN: primer tensor entre gate/up/down)
+        size_t c_start = layer_cold_start(lb);
         size_t c_end = (lb.tail_offs > 0) ? lb.tail_offs : lb.end_offs;
         if (c_end <= c_start) {
             c_start = lb.start_offs + lb.attn_hot;
             c_end = lb.end_offs;
         }
+        bool layer_io_ok = true;
 
         uintptr_t page_start = ((uintptr_t)((char *)g_model_base + c_start) + 4095) & ~((uintptr_t)4095);
         uintptr_t page_end   = ((uintptr_t)((char *)g_model_base + c_end)) & ~((uintptr_t)4095);
@@ -679,13 +708,14 @@ public:
                     void * reg_buf = (char *)m_reg_buffers[ch] + (bi * IOURING_BLOCK_SIZE);
                     if (submitted == 0 || cqe_res[bi] < (ssize_t)copy_bytes) {
                         int fb_fd = (g_normal_fd >= 0) ? g_normal_fd : read_fd;
-                        ssize_t pr = pread(fb_fd, reg_buf, copy_bytes, (off_t)model_off);
-                        if (pr < 0) {
-                            IOURING_LOG("llama_iouring: [ERROR] fallback pread failed layer=%d bi=%d off=%llu: %s\n",
-                                        il, bi, (unsigned long long)model_off, strerror(errno));
-                            continue;
+                        ssize_t pr = pread_exact(fb_fd, reg_buf, copy_bytes, (off_t)model_off);
+                        if (pr < (ssize_t)copy_bytes) {
+                            IOURING_LOG("llama_iouring: [FATAL] pruned pread incomplete layer=%d bi=%d off=%llu got=%zd expected=%zu errno=%d (%s) -> aborting pass\n",
+                                        il, bi, (unsigned long long)model_off, pr, copy_bytes, errno, strerror(errno));
+                            layer_io_ok = false;
+                            g_io_error.store(true, std::memory_order_release);
+                            break;
                         }
-                        if ((size_t)pr < copy_bytes) copy_bytes = (size_t)pr;
                     }
                     if (copy_bytes > 0) {
                         memcpy((char *)g_model_base + model_off, reg_buf, copy_bytes);
@@ -701,7 +731,7 @@ public:
             // Modo Denso Completo (Fase 9ter / Control de Regresión E1): Streaming 100% de pesos fríos
             // ==============================================================================
             if (g_model_base && page_end > page_start) {
-                uint64_t base_file_off = (lb.ffn_down_offs > 0) ? lb.ffn_down_offs : (lb.start_offs + lb.attn_hot);
+                uint64_t base_file_off = layer_cold_start(lb);
                 base_file_off = (base_file_off / 4096ULL) * 4096ULL;
                 size_t total_cold_bytes = page_end - page_start;
                 int total_cold_blocks = (int)((total_cold_bytes + IOURING_BLOCK_SIZE - 1) / IOURING_BLOCK_SIZE);
@@ -763,19 +793,21 @@ public:
                         void * reg_buf = (char *)m_reg_buffers[ch] + (bi * IOURING_BLOCK_SIZE);
                         if (submitted == 0 || cqe_res[bi] < (ssize_t)copy_bytes) {
                             int fb_fd = (g_normal_fd >= 0) ? g_normal_fd : read_fd;
-                            ssize_t pr = pread(fb_fd, reg_buf, copy_bytes, (off_t)model_off);
-                            if (pr < 0) {
-                                IOURING_LOG("llama_iouring: [ERROR] dense fallback pread failed layer=%d bi=%d off=%llu: %s\n",
-                                            il, bi, (unsigned long long)model_off, strerror(errno));
-                                continue;
+                            ssize_t pr = pread_exact(fb_fd, reg_buf, copy_bytes, (off_t)model_off);
+                            if (pr < (ssize_t)copy_bytes) {
+                                IOURING_LOG("llama_iouring: [FATAL] dense pread incomplete layer=%d bi=%d off=%llu got=%zd expected=%zu errno=%d (%s) -> aborting pass\n",
+                                            il, bi, (unsigned long long)model_off, pr, copy_bytes, errno, strerror(errno));
+                                layer_io_ok = false;
+                                g_io_error.store(true, std::memory_order_release);
+                                break;
                             }
-                            if ((size_t)pr < copy_bytes) copy_bytes = (size_t)pr;
                         }
                         if (copy_bytes > 0) {
                             memcpy((char *)g_model_base + model_off, reg_buf, copy_bytes);
                             m_channel_bytes_read[ch] += copy_bytes;
                         }
                     }
+                    if (!layer_io_ok) break;
                 }
 
                 g_layer_table[il].cold_streamed_start = page_start;
@@ -790,10 +822,14 @@ public:
                         (double)g_layer_table[il].cold_streamed_len / (1024.0 * 1024.0));
         }
 
-        // Marcar la capa como lista para la CPU
+        // Marcar la capa como lista para la CPU sólo si la lectura fue íntegra
         pthread_mutex_lock(&g_mutex);
-        g_layer_loaded[il] = true;
-        g_bytes_loaded.store(lb.end_offs, std::memory_order_release);
+        if (layer_io_ok) {
+            g_layer_loaded[il] = true;
+            g_bytes_loaded.store(lb.end_offs, std::memory_order_release);
+        } else {
+            g_io_error.store(true, std::memory_order_release);
+        }
         pthread_cond_broadcast(&g_cond_loaded);
         pthread_mutex_unlock(&g_mutex);
 
@@ -1048,6 +1084,10 @@ bool llama_iouring_is_enabled(void) {
         cached = (env && strcmp(env, "0") != 0 && strcmp(env, "off") != 0 && strcmp(env, "OFF") != 0) ? 1 : 0;
     }
     return cached == 1;
+}
+
+bool llama_iouring_has_io_error(void) {
+    return g_io_error.load(std::memory_order_acquire);
 }
 
 void * llama_iouring_mmap_init(int file_fd, size_t file_size) {
@@ -1387,7 +1427,9 @@ void llama_iouring_finalize_layers(void) {
                 }
 
                 lb.hot_blocks = (int)(head_bytes / IOURING_BLOCK_SIZE);
-                hot_loaded_bytes += pread_to_model(g_normal_fd, lb.start_offs, head_bytes);
+                size_t loaded_head = pread_to_model(g_normal_fd, lb.start_offs, head_bytes);
+                lb.attn_hot = loaded_head;
+                hot_loaded_bytes += loaded_head;
                 total_hot_blocks += lb.hot_blocks;
             }
 
@@ -1507,6 +1549,8 @@ void llama_iouring_start_pass(void) {
         g_layer_loaded[i] = false;
     }
 
+    g_io_error.store(false, std::memory_order_release);
+
     g_layer_consumed.store(-1, std::memory_order_release);
     g_bytes_loaded.store(g_prefix_size, std::memory_order_release);
     g_bytes_consumed.store(g_prefix_size, std::memory_order_release);
@@ -1529,7 +1573,9 @@ void llama_iouring_wait_layer(int layer_idx) {
     if (!g_layer_loaded[layer_idx]) {
         pthread_mutex_lock(&g_mutex);
         while (!g_layer_loaded[layer_idx] &&
-               (g_pass_in_progress.load() || g_start_pass.load()) && !g_stop_worker.load()) {
+               (g_pass_in_progress.load() || g_start_pass.load()) &&
+               !g_stop_worker.load() &&
+               !g_io_error.load(std::memory_order_acquire)) {
             pthread_cond_wait(&g_cond_loaded, &g_mutex);
         }
         pthread_mutex_unlock(&g_mutex);
@@ -1568,7 +1614,7 @@ void llama_iouring_finish_layer(int layer_idx) {
     // Liberar páginas físicas de bloques fríos transmitidos para esta capa (Zero DRAM Leakage)
     if (g_model_base) {
         const auto & lb = g_layer_table[layer_idx];
-        size_t c_start = (lb.ffn_down_offs > 0) ? lb.ffn_down_offs : (lb.start_offs + lb.attn_hot);
+        size_t c_start = layer_cold_start(lb);
         size_t c_end = (lb.tail_offs > 0) ? lb.tail_offs : lb.end_offs;
         if (c_end <= c_start) {
             c_start = lb.start_offs + lb.attn_hot;
@@ -2121,6 +2167,9 @@ static void e2n_save_recorded_activations() {
 bool llama_iouring_callback_eval(struct ggml_tensor * t, bool ask, void * user_data) {
     (void)user_data;
     if (!g_enabled || !t || !t->name[0]) return false;
+    if (g_io_error.load(std::memory_order_acquire)) {
+        return ask ? true : false;
+    }
 
     const char * name = t->name;
     int il = -1;
@@ -2140,6 +2189,9 @@ bool llama_iouring_callback_eval(struct ggml_tensor * t, bool ask, void * user_d
             }
 if (il + 1 <= g_max_layer_registered) {
                 llama_iouring_wait_layer(il + 1);
+                if (g_io_error.load(std::memory_order_acquire)) {
+                    return false;
+                }
             }
             return true;
         }

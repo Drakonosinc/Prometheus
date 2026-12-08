@@ -32,7 +32,7 @@ VCPU_CORES="${VCPU_CORES:-6}"
 ENABLE_HUGEPAGES="${ENABLE_HUGEPAGES:-0}"
 THROTTLE_ENABLED="${THROTTLE_ENABLED:-1}"
 VCPU_PINNING="${VCPU_PINNING:-}"
-SECONDARY_DISK="${SECONDARY_DISK:-/mnt/f/prometheus_storage/channel2_hdd.bin}"
+SECONDARY_DISK="${SECONDARY_DISK:-}"
 
 # Validar existencia de archivos
 if [ ! -f "$DISK_IMAGE" ]; then

@@ -461,6 +461,7 @@ class SubsystemManager {
     this._vmDistro = 'Ubuntu-22.04';
     this._wslDir = '/root/prometheus';
     this._vmSshPort = 2222;
+    this._shutdownWslOnExit = true;
     this._lastModels = [];
     this._wslTouchedByApp = false;
     this._terminating = false;
@@ -544,6 +545,11 @@ class SubsystemManager {
   }
 
   async _shutdownWslHost({ signal = null, logSource = 'shutdown' } = {}) {
+    if (!this._shutdownWslOnExit) {
+      this._emitLog(logSource, 'Skipping wsl --shutdown (shutdownWslOnExit=false).');
+      this._wslTouchedByApp = false;
+      return;
+    }
     this._emitLog(logSource, 'Shutting down WSL2 (wsl --shutdown)...');
     try {
       await execAsync(this.execFn, 'wsl', ['--shutdown'], { timeout: 15000 }, signal);
@@ -640,6 +646,9 @@ class SubsystemManager {
   async inspectVmInstallation(vmCfg = {}) {
     const distro = vmCfg.wslDistro || 'Ubuntu-22.04';
     const wslDir = vmCfg.wslDir || '/root/prometheus';
+    if (Object.prototype.hasOwnProperty.call(vmCfg, 'shutdownWslOnExit')) {
+      this._shutdownWslOnExit = vmCfg.shutdownWslOnExit !== false;
+    }
     if (this._terminating || this._shutdownPromise) {
       return {
         wslOk: false,
@@ -777,6 +786,9 @@ class SubsystemManager {
     const wslDir = vmCfg.wslDir || '/root/prometheus';
     this._vmDistro = distro;
     this._wslDir = wslDir;
+    if (Object.prototype.hasOwnProperty.call(vmCfg, 'shutdownWslOnExit')) {
+      this._shutdownWslOnExit = vmCfg.shutdownWslOnExit !== false;
+    }
 
     const run = async () => {
       this._setState({
@@ -1281,7 +1293,14 @@ class SubsystemManager {
       '/usr/local/bin/llama-server',
     ];
 
-    const isRamaBExplicit = Boolean(regime.regime === 'rama_b_out_of_core' && vmCfg.guestBinaryRamaB);
+    const isRamaB = regime.regime === 'rama_b_out_of_core';
+    if (isRamaB && !vmCfg.guestBinaryRamaB) {
+      throw createStructuredError(
+        'engine_missing_rama_b',
+        'Model exceeds RAM budget and requires a Branch B (io_uring) llama-server binary. Configure guestBinaryRamaB with a binary built using core/llama_iouring_integration.patch.'
+      );
+    }
+    const isRamaBExplicit = Boolean(isRamaB && vmCfg.guestBinaryRamaB);
     const binary = isRamaBExplicit
       ? vmCfg.guestBinaryRamaB
       : vmCfg.guestBinaryRamaA || '/home/researcher/llama_prism_p250/build/bin/llama-server';
@@ -1408,6 +1427,7 @@ class SubsystemManager {
     this._vmDistro = distro;
     this._wslDir = wslDir;
     this._vmSshPort = sshPort;
+    this._shutdownWslOnExit = vmCfg.shutdownWslOnExit !== false;
 
     this._setState({
       state: STATES.BOOTING_VM,

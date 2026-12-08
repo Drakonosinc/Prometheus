@@ -1056,6 +1056,11 @@ def main() -> int:
     ap.add_argument("--out", type=str, default="", help="Write JSON report to this path")
     ap.add_argument("--compare", nargs=2, metavar=("REPORT_A", "REPORT_B"), help="Compare two JSON reports")
     ap.add_argument("--extra-arg", action="append", default=[], help="Extra flag forwarded to llama binary")
+    ap.add_argument(
+        "--allow-exec",
+        action="store_true",
+        help="Explicitly allow executing untrusted model-generated Python code (run inside an isolated VM/container)",
+    )
     args = ap.parse_args()
 
     if args.compare:
@@ -1068,6 +1073,15 @@ def main() -> int:
 
     if not args.dry_run and not args.server_url and (not args.binary or not args.model):
         ap.error("Provide --dry-run, OR --server-url <url>, OR both --binary and --model")
+
+    needs_code_exec = any(it.category == "code_python" for it in selected)
+    if not args.dry_run and needs_code_exec and not args.allow_exec:
+        print(
+            "ERROR: Evaluating 'code_python' executes model-generated Python without a filesystem/network sandbox.\n"
+            "Run inside an isolated VM/container and pass --allow-exec, or exclude code_python via --categories math_reasoning,structured_json_bilingual.",
+            file=sys.stderr,
+        )
+        return 2
 
     results = []
     by_cat: Dict[str, List[bool]] = {}

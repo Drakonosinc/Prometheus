@@ -523,6 +523,82 @@ describe('SubsystemManager', () => {
     assert.equal(mgr.getState().state, STATES.OFF);
   });
 
+  it('boot in vm mode with Rama B model and missing guestBinaryRamaB fails with engine_missing_rama_b', async () => {
+    const cfg = makeExtremeVmConfig();
+    const ramaBModel = '/home/researcher/models/Large-27B-Q4_K_M.gguf';
+    const ramaBBytes = Math.round(15.33 * GIB);
+    cfg.vm.guestBinaryRamaB = '';
+    cfg.vm.selectedModel = ramaBModel;
+
+    const spawnCalls = [];
+    const spawnFn = (cmd, args) => {
+      spawnCalls.push(`${cmd} ${args.join(' ')}`);
+      return createFakeChild({ code: 0 });
+    };
+    const execFn = (cmd, args, _opts, cb) => {
+      if (`${cmd} ${args.join(' ')}`.includes('find ')) {
+        cb(null, `${ramaBBytes}\t${ramaBModel}\n`, '');
+        return;
+      }
+      cb(null, '', '');
+    };
+
+    const mgr = new SubsystemManager({
+      repoRoot: 'F:\\codigos de programacion\\Prometheus',
+      spawnFn,
+      execFn,
+      fetchFn: async () => ({ ok: true, status: 200 }),
+      sshPollMs: 5,
+      healthPollMs: 5,
+    });
+
+    const res = await mgr.boot(cfg);
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, 'engine_missing_rama_b');
+    assert.equal(spawnCalls.some((s) => s.includes('llama-server')), false);
+
+    await mgr.shutdown();
+  });
+
+  it('shutdown respects vm.shutdownWslOnExit=false and skips wsl --shutdown while stopping QEMU', async () => {
+    const cfg = makeExtremeVmConfig();
+    cfg.vm.shutdownWslOnExit = false;
+    cfg.vm.selectedModel = '/home/researcher/models/Test-PTQ1.gguf';
+
+    const execCalls = [];
+    const spawnFn = (cmd, args) => {
+      const cmdStr = `${cmd} ${args.join(' ')}`;
+      if (cmdStr.includes('llama-server')) {
+        return createFakeChild({ stayAlive: true });
+      }
+      return createFakeChild({ code: 0 });
+    };
+    const execFn = (cmd, args, _opts, cb) => {
+      execCalls.push(`${cmd} ${args.join(' ')}`);
+      if (`${cmd} ${args.join(' ')}`.includes('find ')) {
+        cb(null, `${Math.round(5.67 * GIB)}\t${cfg.vm.selectedModel}\n`, '');
+        return;
+      }
+      cb(null, '', '');
+    };
+
+    const mgr = new SubsystemManager({
+      repoRoot: 'F:\\codigos de programacion\\Prometheus',
+      spawnFn,
+      execFn,
+      fetchFn: async () => ({ ok: true, status: 200 }),
+      sshPollMs: 5,
+      healthPollMs: 5,
+    });
+
+    const res = await mgr.boot(cfg);
+    assert.equal(res.ok, true);
+    await mgr.shutdown();
+
+    assert.equal(execCalls.some((c) => c.includes('stop_vm.sh')), true);
+    assert.equal(execCalls.some((c) => c.includes('wsl --shutdown')), false);
+  });
+
   it('boot in attach mode verifies /health and transitions to READY or ERROR without VM calls', async () => {
     const cfg = createDefaultConfig();
     cfg.mode = 'attach';

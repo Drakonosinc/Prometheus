@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run Python CLI and script tests
+        run: python -m unittest tools/test_prometheus_cli.py
+
+      - name: Run quality harness offline self-test
+        run: python tools/a4b_quality_eval.py --dry-run
+
+      - name: Install and run Desktop unit tests
+        run: |
+          npm --prefix desktop ci
+          npm --prefix desktop test
+
+      - name: Build and verify AVX2 PTQ1 kernel host test
+        run: |
+          g++ -O3 -mavx2 -mfma -mf16c -fopenmp -std=c++17 tools/test_tinyblas_ptq1_host.cpp -o /tmp/test_tinyblas_ptq1_host
+          if grep -qE '(^|[[:space:]])avx2([[:space:]]|$)' /proc/cpuinfo; then
+            /tmp/test_tinyblas_ptq1_host
+          else
+            echo "AVX2 not exposed by runner CPU; compile check passed."
+          fi
+
+  build-branch-a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: prometheus
+
+      - name: Checkout PrismML llama.cpp at d12ca13bb
+        run: |
+          git init llama_prism
+          cd llama_prism
+          git remote add origin https://github.com/PrismML-Eng/llama.cpp.git
+          git fetch --depth 1 origin d12ca13bb9f2136c8e03bfceccf20b06d115fc52 || (git fetch --depth 200 origin prism && git fetch origin d12ca13bb9f2136c8e03bfceccf20b06d115fc52)
+          git checkout d12ca13bb9f2136c8e03bfceccf20b06d115fc52
+
+      - name: Apply Branch A patches cleanly
+        run: |
+          cd llama_prism
+          git apply ../prometheus/tools/a4a_ext_sgemm_fusion.patch
+          git apply ../prometheus/tools/a4b_tinyblas_ptq1_avx.patch
+          git apply ../prometheus/tools/a4b_cpu_gdn_replay.patch
+          git apply ../prometheus/tools/a4b_ts0_profiler.patch
+
+      - name: Build Branch A llama-completion
+        run: |
+          cd llama_prism
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)" --target llama-completion
+
+  build-branch-b:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: prometheus
+
+      - name: Install liburing and OpenBLAS dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liburing-dev libopenblas-dev
+
+      - name: Checkout upstream llama.cpp at 0afb805b1
+        run: |
+          git init llama_iouring
+          cd llama_iouring
+          git remote add origin https://github.com/ggml-org/llama.cpp.git
+          git fetch --depth 1 origin 0afb805b1 || git fetch origin 0afb805b1
+          git checkout 0afb805b1
+
+      - name: Copy io_uring engine and apply integration patch cleanly
+        run: |
+          cd llama_iouring
+          cp ../prometheus/core/llama-io-uring.cpp src/llama-io-uring.cpp
+          cp ../prometheus/core/llama-io-uring.h include/llama-io-uring.h
+          git apply ../prometheus/core/llama_iouring_integration.patch
+
+      - name: Build Branch B llama-completion and llama-server
+        run: |
+          cd llama_iouring
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)" --target llama-completion llama-server

@@ -298,7 +298,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
         "-c", str(args.ctx_size),
     ]
     if args.draft_model:
-        cmd.extend(["-md", args.draft_model, "--draft-max", str(args.draft_max)])
+        cmd.extend(["-md", args.draft_model, "--spec-draft-n-max", str(args.draft_max)])
     if args.prompt:
         cmd.extend(["-p", args.prompt, "-n", str(args.n_predict)])
     if args.temp is not None:

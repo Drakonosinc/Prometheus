@@ -207,6 +207,7 @@ function createDefaultConfig(hardwareInfo = {}) {
       apiPort: 8080,
       guestBinaryRamaA: '/home/researcher/llama_prism_p250/build/bin/llama-server',
       guestBinaryRamaB: '',
+      shutdownWslOnExit: true,
       guestModelDirs: ['/home/researcher/models', '/opt/models'],
       selectedModel: '',
       draftModel: '',

@@ -116,13 +116,31 @@ echo "[+] cidata.iso generada exitosamente."
 # ------------------------------------------------------------------------------
 echo "=== [4/6] Verificando imagen base Cloud ==="
 # Debian 12 (Bookworm) GenericCloud oficial: ultra ligera (~350MB), sin bloatware gráfico
-BASE_IMAGE_URL="https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2"
+BASE_IMAGE_DIR_URL="https://cloud.debian.org/images/cloud/bookworm/latest"
 BASE_IMAGE="debian-12-genericcloud-amd64.qcow2"
+BASE_IMAGE_URL="${BASE_IMAGE_DIR_URL}/${BASE_IMAGE}"
+BASE_IMAGE_PART="${BASE_IMAGE}.part"
 
 if [ ! -f "$BASE_IMAGE" ]; then
     echo "[*] Descargando imagen oficial de Debian 12 Cloud..."
-    curl -L --progress-bar -o "$BASE_IMAGE" "$BASE_IMAGE_URL"
-    echo "[+] Descarga completada."
+    rm -f "$BASE_IMAGE_PART" "${BASE_IMAGE}.SHA512SUMS"
+    curl -fL --retry 3 --progress-bar -o "$BASE_IMAGE_PART" "$BASE_IMAGE_URL"
+    echo "[*] Verificando checksum SHA-512 oficial..."
+    curl -fsSL --retry 3 -o "${BASE_IMAGE}.SHA512SUMS" "${BASE_IMAGE_DIR_URL}/SHA512SUMS"
+    EXPECTED_SHA=$(awk -v f="$BASE_IMAGE" '$2 == f {print $1; exit}' "${BASE_IMAGE}.SHA512SUMS")
+    if [ -z "$EXPECTED_SHA" ]; then
+        echo "[-] ERROR: No se encontró $BASE_IMAGE en SHA512SUMS." >&2
+        rm -f "$BASE_IMAGE_PART" "${BASE_IMAGE}.SHA512SUMS"
+        exit 1
+    fi
+    if ! echo "${EXPECTED_SHA}  ${BASE_IMAGE_PART}" | sha512sum -c -; then
+        echo "[-] ERROR: Checksum SHA-512 inválido para $BASE_IMAGE." >&2
+        rm -f "$BASE_IMAGE_PART" "${BASE_IMAGE}.SHA512SUMS"
+        exit 1
+    fi
+    mv -f "$BASE_IMAGE_PART" "$BASE_IMAGE"
+    rm -f "${BASE_IMAGE}.SHA512SUMS"
+    echo "[+] Descarga y verificación SHA-512 completadas."
 else
     echo "[+] Imagen base cacheada encontrada: $BASE_IMAGE"
 fi

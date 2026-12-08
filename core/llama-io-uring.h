@@ -13,6 +13,9 @@ extern "C" {
 // Check if io_uring engine is enabled via environment
 bool llama_iouring_is_enabled(void);
 
+// Returns true if an unrecoverable disk read error occurred during the current pass
+bool llama_iouring_has_io_error(void);
+
 // Initialize the io_uring memory engine for the model file
 void * llama_iouring_mmap_init(int file_fd, size_t file_size);
 

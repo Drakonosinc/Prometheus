@@ -1,6 +1,8 @@
 # Prometheus — Local 27B LLM Inference on 8 GiB RAM and 0 VRAM
 
-**Prometheus** is a **model-agnostic** systems engineering and inference runtime designed to execute ~27-billion-parameter language models (e.g., `Ternary-Bonsai-2-27B`, `Qwen3.8-27B`, or any equivalent GGUF model) on constrained consumer hardware: **x86-64 AVX2 CPU with no GPU (0 VRAM)**, **8 GiB RAM**, and **storage throttled to 160 MiB/s and 150 IOPS** (faithful 7200 RPM HDD emulation in KVM/QEMU).
+[![CI](https://github.com/Drakonosinc/Prometheus/actions/workflows/ci.yml/badge.svg)](https://github.com/Drakonosinc/Prometheus/actions/workflows/ci.yml)
+
+**Prometheus** is an adaptive systems engineering and inference runtime focused on running ~27-billion-parameter language models (benchmarked on `Ternary-Bonsai-2-27B` and `Qwen3.8-27B` GGUFs) on constrained consumer hardware: **x86-64 AVX2 CPU with no GPU (0 VRAM)**, **8 GiB RAM**, and **storage throttled to 160 MiB/s and 150 IOPS** (faithful 7200 RPM HDD emulation in KVM/QEMU).
 
 All metrics reported below strictly distinguish between real measurements on hardware/VM (`[HW-MEASURED]`), native host microbenchmarks (`[HOST-MICROBENCH, NO VM]`), code-verified analysis (`[CODE-VERIFIED]`), and projections (`[PROJECTED]`).
 
@@ -113,7 +115,9 @@ python prometheus.py desktop
 powershell -ExecutionPolicy Bypass -File desktop/scripts/create-shortcut.ps1
 ```
 
-> **Note:** For live model inference, provide a local `.gguf` model and a `llama-server` backend (native binary, attach to an existing server, or provision the 8 GiB VM via the built-in OOBE installer / WSL2).
+> **Note:** For live model inference, provide a local `.gguf` model and a `llama-server` backend (native binary, attach to an existing server, or provision the 8 GiB VM via the built-in OOBE installer / WSL2). Branch B (`Streaming Disco`) requires `vm.guestBinaryRamaB` compiled with `core/llama_iouring_integration.patch`. If you run Docker Desktop or other WSL2 distributions on the same host, set `vm.shutdownWslOnExit: false` in the desktop config so closing the app only stops the Prometheus VM instead of running `wsl --shutdown`.
+
+> **Current validation scope:** Empirical benchmarks and pass-level validations cover `Ternary-Bonsai-2-27B` (`PQ2_0` / `PTQ1_0`) and `Qwen3.8-27B` (`Q4_K_M`). Automated `LLAMA_IO_URING=1` vs `mmap` token-equivalence regression across additional GGUF architectures is tracked as an active milestone.
 
 ### Building from Source (Pinned Upstream Commits)
 
@@ -171,6 +175,8 @@ python -m unittest tools/test_prometheus_cli.py
 python tools/a4b_quality_eval.py --dry-run
 npm --prefix desktop test
 ```
+
+> **Security note for live evaluation:** Evaluating the `code_python` category against a live model requires `--allow-exec` (e.g., `python tools/a4b_quality_eval.py --server-url http://127.0.0.1:8080 --allow-exec`) and should be run inside an isolated VM or container.
 
 ---
 
