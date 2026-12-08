@@ -33,6 +33,41 @@ class TestPrometheusCliAndScripts(unittest.TestCase):
         self.assertIn('THROTTLE_ENABLED="${THROTTLE_ENABLED:-1}"', txt_vm)
         self.assertIn('API_PORT="${API_PORT:-8080}"', txt_vm)
         self.assertIn('hostfwd=tcp:127.0.0.1:${API_PORT}-:8080', txt_vm)
+        self.assertIn('hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22', txt_vm)
+        self.assertNotIn('hostfwd=tcp::${SSH_PORT}-:22', txt_vm)
         txt_hp = setup_hp.decode("utf-8")
         self.assertIn('RAM_MB="${RAM_MB:-8192}"', txt_hp)
         self.assertIn('TARGET_HUGEPAGES="${TARGET_HUGEPAGES:-$(( (RAM_MB + 1023) / 1024 ))}"', txt_hp)
+
+        prov_bytes = (ROOT / "infra/vm/provision.sh").read_bytes()
+        self.assertNotIn(b"\r\n", prov_bytes)
+        txt_prov = prov_bytes.decode("utf-8")
+        self.assertIn("FORCE_REINSTALL", txt_prov)
+
+        ud_bytes = (ROOT / "infra/cloud-init/user-data.template").read_bytes()
+        self.assertNotIn(b"\r\n", ud_bytes)
+        txt_ud = ud_bytes.decode("utf-8")
+        self.assertIn("ssh_pwauth: false", txt_ud)
+        self.assertIn("lock_passwd: true", txt_ud)
+        self.assertNotIn("plain_text_passwd", txt_ud)
+
+    def test_probe_missing_model_exits_nonzero(self):
+        res = subprocess.run(
+            [sys.executable, str(ROOT / "prometheus.py"), "probe", "--model", "/nonexistent/missing.gguf"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("not found", res.stderr.lower())
+
+    def test_probe_pq2_budget_constants(self):
+        res = subprocess.run(
+            [sys.executable, str(ROOT / "prometheus.py"), "probe", "--model-gib", "6.87", "--json"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        data = json.loads(res.stdout)
+        self.assertEqual(data["model_gib"], 6.87)
+        if data.get("ram_gib") is not None and data["ram_gib"] >= 7.72:
+            self.assertEqual(data["regime"], "rama_a_in_ram_ternary")

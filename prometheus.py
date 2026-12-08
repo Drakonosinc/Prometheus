@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 BASE_DIR = Path(__file__).resolve().parent
+OS_KV_HEADROOM_GIB = 0.85
 
 
 def _detect_ram_gib() -> Optional[float]:
@@ -212,12 +213,15 @@ def cmd_probe(args: argparse.Namespace) -> int:
     phys = cpu.get("physical_cores") or max(1, cpu["logical_cpus"] // 2)
     rec_threads = phys
 
-    # Estimate model residency fit (Bonsai-27B PTQ1_0 = 5.67 GiB, Q4_K_M = 15.33 GiB)
+    # Estimate model residency fit (Bonsai-27B PTQ1_0 = 5.67 GiB, PQ2_0 = 6.87 GiB, Q4_K_M = 15.33 GiB)
     model_gib = args.model_gib
-    if args.model and os.path.isfile(args.model):
+    if args.model:
+        if not os.path.isfile(args.model):
+            print(f"ERROR: Model file not found: {args.model}", file=sys.stderr)
+            return 2
         model_gib = round(os.path.getsize(args.model) / (1024.0 ** 3), 2)
 
-    avail_for_weights = (ram_gib - 1.2) if ram_gib is not None else 6.6
+    avail_for_weights = round(ram_gib - OS_KV_HEADROOM_GIB, 2) if ram_gib is not None else 7.15
     if model_gib <= avail_for_weights:
         regime = "rama_a_in_ram_ternary"
         rationale = (

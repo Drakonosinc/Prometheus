@@ -140,8 +140,8 @@ fi
 
 
 
-# Configuración de Red con redirección de SSH y API opcional
-NET_FWD="hostfwd=tcp::${SSH_PORT}-:22"
+# Configuración de Red con redirección de SSH y API opcional (loopback only)
+NET_FWD="hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22"
 if [ "$API_PORT" != "0" ] && [ -n "$API_PORT" ]; then
     NET_FWD="${NET_FWD},hostfwd=tcp:127.0.0.1:${API_PORT}-:8080"
 fi
@@ -168,7 +168,7 @@ if [ "$THROTTLE_ENABLED" -eq 1 ]; then
 else
     echo "HDD Throttle : DESACTIVADO (THROTTLE_ENABLED=0)"
 fi
-echo "SSH Port     : localhost:${SSH_PORT} (usuario: researcher)"
+echo "SSH Port     : 127.0.0.1:${SSH_PORT} -> guest:22 (key-only, user: researcher)"
 if [ "$API_PORT" != "0" ] && [ -n "$API_PORT" ]; then
     echo "API Port     : 127.0.0.1:${API_PORT} -> guest:8080"
 fi

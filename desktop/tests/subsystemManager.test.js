@@ -622,7 +622,7 @@ describe('SubsystemManager', () => {
     assert.equal(res.ok, true);
     assert.equal(res.usedExisting, false);
     assert.equal(spawnCalls.some((s) => s.includes('sync_to_wsl.sh')), true);
-    assert.equal(spawnCalls.some((s) => s.includes('provision.sh')), true);
+    assert.equal(spawnCalls.some((s) => s.includes('FORCE_REINSTALL=1 ./provision.sh')), true);
   });
 
   it('boot in vm mode with adaptive config skips setup_hugepages.sh and sets THROTTLE_ENABLED=0 ENABLE_HUGEPAGES=0', async () => {

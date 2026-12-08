@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const GIB = 1024 ** 3;
-const OS_KV_HEADROOM_GIB = 1.2;
+const OS_KV_HEADROOM_GIB = 0.85;
 
 function round2(value) {
   const rounded = Math.round(value * 100) / 100;
@@ -172,7 +172,7 @@ async function probeHostHardware(options = {}) {
 
 /**
  * Classify inference regime (Rama A In-RAM vs Rama B Out-of-Core) using pure RAM budget math.
- * Reserves 1.2 GiB for OS + KV cache headroom.
+ * Reserves 0.85 GiB for OS + KV/GDN headroom (fits both PTQ1_0 5.67 GiB and PQ2_0 6.87 GiB in 8 GiB VM).
  */
 function classifyRegime({ modelBytes, allocatedRamGib, mode: _mode } = {}) {
   const bytes = Number.isFinite(Number(modelBytes)) && Number(modelBytes) > 0

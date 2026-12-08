@@ -9,17 +9,11 @@ users:
     gecos: Prometheus Researcher
     sudo: ALL=(ALL) NOPASSWD:ALL
     shell: /bin/bash
-    lock_passwd: false
-    passwd: "$6$rounds=4096$salt$uN4Mh3FhP19f8qJ21u2yN1p6M5Zk.iQZqfP402pQ9B7iGf6oI1w1yK5aR9Z5rW.k5HqW7bL1h2e3r4e5s6e7a" # researcher
-    plain_text_passwd: researcher
+    lock_passwd: true
     ssh_authorized_keys:
       - ${SSH_PUBLIC_KEY}
 
-ssh_pwauth: true
-chpasswd:
-  list: |
-    researcher:researcher
-  expire: false
+ssh_pwauth: false
 
 
 package_update: true

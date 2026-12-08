@@ -811,7 +811,9 @@ class SubsystemManager {
 
         this._setState({ installStep: 'provisioning' });
         this._emitLog('installer', 'Running provision.sh inside WSL2...');
-        const provCmd = `cd ${shQuote(wslDir)} && ./provision.sh`;
+        const provCmd = forceReinstall
+          ? `cd ${shQuote(wslDir)} && FORCE_REINSTALL=1 ./provision.sh`
+          : `cd ${shQuote(wslDir)} && ./provision.sh`;
         const provRes = await this._spawnWsl(
           ['-d', distro, '-u', 'root', '-e', 'bash', '-lc', provCmd],
           {

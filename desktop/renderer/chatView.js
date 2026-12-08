@@ -11,7 +11,7 @@
   'use strict';
 
   const GIB = 1024 ** 3;
-  const OS_KV_HEADROOM_GIB = 1.2;
+  const OS_KV_HEADROOM_GIB = 0.85;
 
   const STARTER_PROMPTS = [
     'Ayúdame a diseñar la arquitectura de un proyecto desde cero.',

@@ -141,7 +141,7 @@ describe('HardwareProbe', () => {
 
     assert.equal(res.regime, 'rama_a_in_ram');
     assert.equal(res.fitsInRam, true);
-    assert.equal(res.headroomGib, 1.13);
+    assert.equal(res.headroomGib, 1.48);
     assert.equal(res.badge, 'En RAM');
     assert.equal(res.badge.includes('Rama'), false);
     assert.deepEqual(res.recommendedEnv, {
@@ -159,7 +159,7 @@ describe('HardwareProbe', () => {
 
     assert.equal(res.regime, 'rama_b_out_of_core');
     assert.equal(res.fitsInRam, false);
-    assert.equal(res.headroomGib, -8.53);
+    assert.equal(res.headroomGib, -8.18);
     assert.equal(res.badge, 'Streaming Disco');
     assert.equal(res.badge.includes('Rama'), false);
     assert.deepEqual(res.recommendedEnv, {
@@ -177,16 +177,28 @@ describe('HardwareProbe', () => {
 
     assert.equal(res.regime, 'rama_a_in_ram');
     assert.equal(res.fitsInRam, true);
-    assert.equal(res.headroomGib, 7.47);
+    assert.equal(res.headroomGib, 7.82);
     assert.deepEqual(res.recommendedEnv, {
       LLAMA_GDN_REPLAY_CPU: '1',
       A4B_PTQ1_FUSE_TAIL: '1',
     });
   });
 
-  it('classifyRegime treats exact 1.2 GiB headroom boundary as Rama A', () => {
+  it('classifyRegime selects Rama A for PQ2_0 6.87 GiB model in 8.0 GiB VM', () => {
     const res = classifyRegime({
-      modelBytes: Math.round(6.8 * GIB),
+      modelBytes: Math.round(6.87 * GIB),
+      allocatedRamGib: 8.0,
+      mode: 'vm',
+    });
+
+    assert.equal(res.regime, 'rama_a_in_ram');
+    assert.equal(res.fitsInRam, true);
+    assert.equal(res.headroomGib, 0.28);
+  });
+
+  it('classifyRegime treats exact 0.85 GiB headroom boundary as Rama A', () => {
+    const res = classifyRegime({
+      modelBytes: Math.round(7.15 * GIB),
       allocatedRamGib: 8.0,
       mode: 'vm',
     });

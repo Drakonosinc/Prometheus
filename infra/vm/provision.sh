@@ -12,6 +12,13 @@
 
 set -euo pipefail
 
+FORCE_REINSTALL="${FORCE_REINSTALL:-0}"
+for arg in "$@"; do
+    case "$arg" in
+        -f|--force) FORCE_REINSTALL=1 ;;
+    esac
+done
+
 # ------------------------------------------------------------------------------
 # 1. Validación de Sistema de Archivos (Aislamiento drvfs/9p)
 # ------------------------------------------------------------------------------
@@ -126,6 +133,12 @@ fi
 echo "=== [5/6] Creando disco virtual para la VM ==="
 TARGET_DISK="prometheus-disk.qcow2"
 TARGET_SIZE_GB="${DISK_SIZE_GB:-50}"
+
+if [ -f "$TARGET_DISK" ] && [ "$FORCE_REINSTALL" -ne 1 ]; then
+    echo "[-] ERROR: $TARGET_DISK ya existe. Para evitar pérdida de datos no se sobrescribirá." >&2
+    echo "    Si deseas recrearlo desde cero, ejecuta: ./provision.sh --force (o FORCE_REINSTALL=1 ./provision.sh)" >&2
+    exit 1
+fi
 
 echo "[*] Creando $TARGET_DISK a partir de la imagen base..."
 cp --sparse=always "$BASE_IMAGE" "$TARGET_DISK"
