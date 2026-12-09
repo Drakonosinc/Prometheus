@@ -139,11 +139,11 @@ Requires `liburing-dev` and `libopenblas-dev`:
 ```bash
 git clone https://github.com/ggml-org/llama.cpp.git llama_iouring
 cd llama_iouring
-git checkout 0afb805b1
+git checkout 0afb805b19e26c719a466145761faabad3af1a74
 cp /path/to/Prometheus/core/llama-io-uring.cpp src/llama-io-uring.cpp
 cp /path/to/Prometheus/core/llama-io-uring.h   include/llama-io-uring.h
 git apply /path/to/Prometheus/core/llama_iouring_integration.patch
-cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF
 cmake --build build -j --target llama-completion llama-server
 ```
 

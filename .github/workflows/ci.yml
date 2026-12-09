@@ -99,5 +99,5 @@ jobs:
       - name: Build Branch B llama-completion and llama-server
         run: |
           cd llama_iouring
-          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF
           cmake --build build -j"$(nproc)" --target llama-completion llama-server
