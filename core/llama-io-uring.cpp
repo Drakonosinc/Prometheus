@@ -86,7 +86,7 @@ static size_t g_hot_cache_target_bytes = 5851ULL * 1024 * 1024; // 5,851 MB
 static int g_direct_fd = -1;
 static int g_normal_fd = -1;
 static uint64_t g_file_size = 0;
-static uint64_t g_prefix_size = 1769119744ULL;
+static uint64_t g_prefix_size = 0;
 
 static void * g_model_base = nullptr;
 static int g_prefix_mfd = -1;
@@ -249,6 +249,21 @@ static size_t layer_cold_start(const layer_bounds & lb) {
         return ffn_first;
     }
     return lb.start_offs + lb.attn_hot;
+}
+
+static bool compute_layer_cold_page_range(const layer_bounds & lb, uint64_t & off_start, uint64_t & off_end) {
+    size_t c_start = layer_cold_start(lb);
+    size_t c_end = (lb.tail_offs > 0) ? lb.tail_offs : lb.end_offs;
+    if (c_end <= c_start) {
+        c_start = lb.start_offs + lb.attn_hot;
+        c_end = lb.end_offs;
+    }
+    if (c_end > (size_t)g_file_size) {
+        c_end = (size_t)g_file_size;
+    }
+    off_start = ((uint64_t)c_start + 4095ULL) & ~4095ULL;
+    off_end   = (uint64_t)c_end & ~4095ULL;
+    return (off_end > off_start);
 }
 
 // Inicialización de proyecciones SVD Gate-First (r=32)
@@ -618,17 +633,14 @@ public:
         const char * env_zero = getenv("LLAMA_ZERO_FILL_COLD");
         bool is_zero_fill = (env_zero && (strcmp(env_zero, "1") == 0 || strcmp(env_zero, "true") == 0 || strcmp(env_zero, "TRUE") == 0));
 
-        // Rango completo de pesos fríos de la capa (FFN: primer tensor entre gate/up/down)
-        size_t c_start = layer_cold_start(lb);
-        size_t c_end = (lb.tail_offs > 0) ? lb.tail_offs : lb.end_offs;
-        if (c_end <= c_start) {
-            c_start = lb.start_offs + lb.attn_hot;
-            c_end = lb.end_offs;
-        }
+        // Rango completo de pesos fríos de la capa alineado estrictamente a páginas interiores de 4 KB
+        uint64_t cold_off_start = 0;
+        uint64_t cold_off_end   = 0;
+        const bool has_cold_range = compute_layer_cold_page_range(lb, cold_off_start, cold_off_end);
         bool layer_io_ok = true;
 
-        uintptr_t page_start = ((uintptr_t)((char *)g_model_base + c_start) + 4095) & ~((uintptr_t)4095);
-        uintptr_t page_end   = ((uintptr_t)((char *)g_model_base + c_end)) & ~((uintptr_t)4095);
+        uintptr_t page_start = has_cold_range ? (uintptr_t)((char *)g_model_base + cold_off_start) : 0;
+        uintptr_t page_end   = has_cold_range ? (uintptr_t)((char *)g_model_base + cold_off_end)   : 0;
 
         int read_fd = (m_channels[ch].fd >= 0) ? m_channels[ch].fd : g_direct_fd;
         if (read_fd < 0) read_fd = g_normal_fd;
@@ -730,10 +742,9 @@ public:
             // ==============================================================================
             // Modo Denso Completo (Fase 9ter / Control de Regresión E1): Streaming 100% de pesos fríos
             // ==============================================================================
-            if (g_model_base && page_end > page_start) {
-                uint64_t base_file_off = layer_cold_start(lb);
-                base_file_off = (base_file_off / 4096ULL) * 4096ULL;
-                size_t total_cold_bytes = page_end - page_start;
+            if (g_model_base && has_cold_range && page_end > page_start) {
+                uint64_t bound_end = std::min(cold_off_end, g_file_size);
+                size_t total_cold_bytes = (bound_end > cold_off_start) ? (size_t)(bound_end - cold_off_start) : 0;
                 int total_cold_blocks = (int)((total_cold_bytes + IOURING_BLOCK_SIZE - 1) / IOURING_BLOCK_SIZE);
 
                 const int batch_max = 16; // 16 bloques * 2 MB = 32 MB buffer
@@ -741,20 +752,23 @@ public:
                     int count = std::min(batch_max, total_cold_blocks - b_start);
                     int submitted = 0;
                     for (int bi = 0; bi < count; bi++) {
-                        uint64_t model_off = base_file_off + (uint64_t)(b_start + bi) * IOURING_BLOCK_SIZE;
-                        if (model_off >= g_file_size) continue;
+                        uint64_t model_off = cold_off_start + (uint64_t)(b_start + bi) * IOURING_BLOCK_SIZE;
+                        if (model_off >= bound_end) continue;
+
+                        size_t copy_bytes = std::min((size_t)IOURING_BLOCK_SIZE, (size_t)(bound_end - model_off));
+                        if (copy_bytes == 0) continue;
 
                         void * reg_buf = (char *)m_reg_buffers[ch] + (bi * IOURING_BLOCK_SIZE);
                         if (m_reg_buffers[ch]) {
                             struct io_uring_sqe * sqe = io_uring_get_sqe(&m_channels[ch].ring);
                             if (sqe) {
                                 io_uring_prep_read_fixed(sqe, read_fd, reg_buf,
-                                                         IOURING_BLOCK_SIZE, (off_t)model_off, 0);
+                                                         copy_bytes, (off_t)model_off, 0);
                                 io_uring_sqe_set_data(sqe, (void *)(uintptr_t)bi);
                                 submitted++;
-                                g_sqe_bytes_submitted.fetch_add(IOURING_BLOCK_SIZE, std::memory_order_relaxed);
+                                g_sqe_bytes_submitted.fetch_add(copy_bytes, std::memory_order_relaxed);
                                 g_sqe_count.fetch_add(1, std::memory_order_relaxed);
-                                g_sqe_bytes_pass.fetch_add(IOURING_BLOCK_SIZE, std::memory_order_relaxed);
+                                g_sqe_bytes_pass.fetch_add(copy_bytes, std::memory_order_relaxed);
                                 g_sqe_count_pass.fetch_add(1, std::memory_order_relaxed);
                             }
                         }
@@ -781,13 +795,10 @@ public:
                     }
 
                     for (int bi = 0; bi < count; bi++) {
-                        uint64_t model_off = base_file_off + (uint64_t)(b_start + bi) * IOURING_BLOCK_SIZE;
-                        if (model_off >= g_file_size) continue;
+                        uint64_t model_off = cold_off_start + (uint64_t)(b_start + bi) * IOURING_BLOCK_SIZE;
+                        if (model_off >= bound_end) continue;
 
-                        size_t copy_bytes = IOURING_BLOCK_SIZE;
-                        if (model_off + copy_bytes > g_file_size) {
-                            copy_bytes = (g_file_size > model_off) ? (g_file_size - model_off) : 0;
-                        }
+                        size_t copy_bytes = std::min((size_t)IOURING_BLOCK_SIZE, (size_t)(bound_end - model_off));
                         if (copy_bytes == 0) continue;
 
                         void * reg_buf = (char *)m_reg_buffers[ch] + (bi * IOURING_BLOCK_SIZE);
@@ -1142,43 +1153,14 @@ void * llama_iouring_mmap_init(int file_fd, size_t file_size) {
         return nullptr;
     }
 
-    // 2. Prefix buffer (Cabezal de salida y metadatos base pre-capas)
-    // Arreglo B: En Qwen3.8-27B, el cabezal de salida (output.weight + output_norm.weight)
-    // abarca desde el inicio de los tensores hasta 1,053,909,888 bytes (~1,005 MB).
-    // token_embd.weight abarca 1,053,909,888 .. 1,769,071,488 (682.03 MB).
-    // token_embd.weight tiene acceso por fila según el token ID (<=128 KB en prefill de 32 tokens,
-    // <=4 KB por decode), por lo que NO requiere residencia en DRAM.
-    // Pre-cargamos y fijamos con mlock el cabezal de salida (0 .. 1053913088), y evitamos
-    // pre-cargar token_embd.weight para ahorrar 682 MB de memoria física.
-    size_t output_head_end = 1053913088ULL; // alineado a 4KB
-    if (output_head_end > file_size) output_head_end = file_size;
-    size_t read_size = output_head_end;
-    size_t total_read = 0;
-    while (total_read < read_size) {
-        size_t chunk = std::min((size_t)(16 * 1024 * 1024), read_size - total_read);
-        ssize_t n = pread(g_normal_fd, (char *)g_model_base + total_read,
-                          chunk, (off_t)total_read);
-        if (n <= 0) {
-            if (n < 0 && errno == EINTR) continue;
-            break;
-        }
-        total_read += (size_t)n;
-    }
+    // 2. El mapeo MAP_PRIVATE sirve metadatos bajo demanda; la precarga de prefijo/hot-cache
+    // se difiere a llama_iouring_finalize_layers() según los límites reales de cada GGUF.
     const char * env_no_mlock = getenv("LLAMA_NO_MLOCK");
     bool use_mlock = !(env_no_mlock && (strcmp(env_no_mlock, "1") == 0 || strcmp(env_no_mlock, "true") == 0));
-    if (use_mlock && total_read > 0) {
-        int mres = mlock(g_model_base, total_read);
-        if (mres != 0) {
-            IOURING_LOG("llama_iouring: warning: mlock output head failed: %s\n", strerror(errno));
-        } else {
-            IOURING_LOG("llama_iouring: output head + metadata (%zu MB) locked (mlock) in DRAM\n", total_read / (1024 * 1024));
-        }
-    }
     g_prefix_buf = g_model_base;
-    IOURING_LOG("llama_iouring: output head + metadata (%zu MB) preloaded directly %s\n",
-                total_read / (1024 * 1024), use_mlock ? "and locked in DRAM" : "(mlock disabled)");
-    IOURING_LOG("llama_iouring: token_embd.weight (682.03 MB) left unlocked in page cache (row access on demand)\n");
-    log_rss("after prefix load");
+    IOURING_LOG("llama_iouring: mmap base mapped lazily (%s); prefix preload deferred to finalize_layers\n",
+                use_mlock ? "mlock enabled" : "mlock disabled");
+    log_rss("after mmap base");
     g_prefix_loaded.store(true);
 
     // 3. Asignación de Búferes Registrados para Direct I/O (Directiva 1)
@@ -1233,13 +1215,17 @@ void * llama_iouring_mmap_init(int file_fd, size_t file_size) {
         const char * ch0_env = getenv("LLAMA_STORAGE_CH0");
         const char * ch1_env = getenv("LLAMA_STORAGE_CH1");
         std::string p0 = ch0_env ? ch0_env : (g_direct_fd >= 0 ? path : "/dev/vda");
-        std::string p1 = ch1_env ? ch1_env : (access("/dev/vdb", R_OK) == 0 ? "/dev/vdb" : "/mnt/f/prometheus_storage/channel2_hdd.bin");
-        const char * pool_paths[2] = {
-            p0.c_str(),
-            p1.c_str()
-        };
-        const size_t pool_bws[2] = { 160, 160 };
-        llama_storage_pool_init(2, pool_paths, pool_bws);
+        std::string p1 = ch1_env ? ch1_env : (access("/dev/vdb", R_OK) == 0 ? "/dev/vdb" : "");
+        if (!p1.empty()) {
+            const char * pool_paths[2] = {
+                p0.c_str(),
+                p1.c_str()
+            };
+            const size_t pool_bws[2] = { 160, 160 };
+            llama_storage_pool_init(2, pool_paths, pool_bws);
+        } else {
+            IOURING_LOG("llama_storage_pool: no secondary channel device found (/dev/vdb or LLAMA_STORAGE_CH1); using single-channel\n");
+        }
     }
 
     // 6. Lanzar hilo trabajador io_uring
@@ -1259,13 +1245,16 @@ void * llama_iouring_mmap_init(int file_fd, size_t file_size) {
 void llama_iouring_finalize_layers(void) {
     if (g_layers_finalized) return;
 
-    // Leer LLAMA_HOT_CACHE_MB del entorno si está definido
+    // Leer LLAMA_HOT_CACHE_MB del entorno si está definido (0 desactiva la caché caliente)
     const char * hc_env = getenv("LLAMA_HOT_CACHE_MB");
-    if (hc_env) {
-        size_t hc_mb = (size_t)atol(hc_env);
-        if (hc_mb > 0) {
-            llama_iouring_set_hot_cache(true, hc_mb);
-            IOURING_LOG("llama_iouring: LLAMA_HOT_CACHE_MB=%zu MB configured from environment\n", hc_mb);
+    if (hc_env && hc_env[0]) {
+        long hc_mb = atol(hc_env);
+        if (hc_mb <= 0) {
+            llama_iouring_set_hot_cache(false, 0);
+            IOURING_LOG("llama_iouring: LLAMA_HOT_CACHE_MB=0 -> hot cache disabled (100%% cold streaming)\n");
+        } else {
+            llama_iouring_set_hot_cache(true, (size_t)hc_mb);
+            IOURING_LOG("llama_iouring: LLAMA_HOT_CACHE_MB=%ld MB configured from environment\n", hc_mb);
         }
     }
 
@@ -1285,12 +1274,34 @@ void llama_iouring_finalize_layers(void) {
     // Para modelos SwiGLU: 5 regiones separadas (Attn + Gate + Up + Down + Tail)
     // Para otros modelos: carga contigua legacy (fallback)
     // ==============================================================================
-    if (g_hot_cache_enabled) {
-        int n_layers = std::min(g_max_layer_registered + 1, TOTAL_LAYERS);
+    const int n_layers = std::min(g_max_layer_registered + 1, 128);
+    if (!g_hot_cache_enabled) {
+        for (int il = 0; il < n_layers; il++) {
+            auto & lb = g_layer_table[il];
+            lb.attn_hot = 0;
+            lb.tail_hot = 0;
+            lb.ffn_gate_hot = 0;
+            lb.ffn_up_hot = 0;
+            lb.ffn_down_hot = 0;
+            lb.hot_blocks = 0;
+        }
+        g_hot_cache_actual_size = 0;
+        g_hot_blocks_per_layer = 0;
+    } else {
         const size_t target_layer_bytes = (n_layers > 0) ? (g_hot_cache_target_bytes / (size_t)n_layers) : 0;
         double t0 = get_time_sec();
         size_t hot_loaded_bytes = 0;
         size_t total_hot_blocks = 0;
+
+        // Precarga dinámica del prefijo (output head) sólo cuando el presupuesto lo absorbe cómodamente
+        const char * env_no_prefix = getenv("LLAMA_NO_PREFIX_PRELOAD");
+        bool do_prefix = !(env_no_prefix && (strcmp(env_no_prefix, "1") == 0 || strcmp(env_no_prefix, "true") == 0));
+        if (do_prefix && g_prefix_size > 0 && g_hot_cache_target_bytes >= g_prefix_size * 2) {
+            size_t prefix_preload = std::min((size_t)g_prefix_size, (size_t)1053913088ULL);
+            size_t preloaded = pread_to_model(g_normal_fd, 0, prefix_preload);
+            IOURING_LOG("llama_iouring: dynamic prefix preload: %zu MB (of %lu MB prefix)\n",
+                        preloaded / (1024 * 1024), (unsigned long)(g_prefix_size / (1024 * 1024)));
+        }
 
         // 1. Identificar límites y sumar totales de atención y cola a través de todas las capas
         size_t tot_attn = 0;
@@ -1414,14 +1425,14 @@ void llama_iouring_finalize_layers(void) {
                 // ===== LEGACY: Carga contigua para modelos sin SwiGLU =====
                 size_t head_bytes = (target_layer_bytes > tail_bytes)
                                     ? (target_layer_bytes - tail_bytes)
-                                    : (52ULL * 1024ULL * 1024ULL);
+                                    : 0;
 
                 if (lb.ffn_down_offs > lb.start_offs) {
                     size_t ab = lb.ffn_down_offs - lb.start_offs;
                     if (head_bytes < ab) head_bytes = ab;
                 }
 
-                head_bytes = ((head_bytes + IOURING_BLOCK_SIZE - 1) / IOURING_BLOCK_SIZE) * IOURING_BLOCK_SIZE;
+                head_bytes = (head_bytes / IOURING_BLOCK_SIZE) * IOURING_BLOCK_SIZE;
                 if (lb.start_offs + head_bytes > lb.end_offs) {
                     head_bytes = (lb.end_offs > lb.start_offs) ? (lb.end_offs - lb.start_offs) : 0;
                 }
@@ -1478,10 +1489,10 @@ void llama_iouring_finalize_layers(void) {
                 (double)g_prefix_size / (1024.0 * 1024.0), g_total_blocks);
 }
 
-static size_t g_output_head_start = 10945408ULL;
-static size_t g_output_head_end   = 1053913088ULL;
-static size_t g_token_embd_offs   = 1053909888ULL;
-static size_t g_token_embd_size   = 715161600ULL;
+static size_t g_output_head_start = 0;
+static size_t g_output_head_end   = 0;
+static size_t g_token_embd_offs   = 0;
+static size_t g_token_embd_size   = 0;
 
 void llama_iouring_update_tensor_bounds(int layer_idx, const char * name, size_t offset, size_t size) {
     if (layer_idx < 0) {
@@ -1614,27 +1625,21 @@ void llama_iouring_finish_layer(int layer_idx) {
     // Liberar páginas físicas de bloques fríos transmitidos para esta capa (Zero DRAM Leakage)
     if (g_model_base) {
         const auto & lb = g_layer_table[layer_idx];
-        size_t c_start = layer_cold_start(lb);
-        size_t c_end = (lb.tail_offs > 0) ? lb.tail_offs : lb.end_offs;
-        if (c_end <= c_start) {
-            c_start = lb.start_offs + lb.attn_hot;
-            c_end = lb.end_offs;
-        }
+        uint64_t cold_off_start = 0;
+        uint64_t cold_off_end   = 0;
 
         // Descarte estricto de páginas interiores para no colisionar con páginas frontera mlocked
-        uintptr_t page_start = ((uintptr_t)c_start + 4095ULL) & ~((uintptr_t)4095ULL);
-        uintptr_t page_end   = (uintptr_t)c_end & ~((uintptr_t)4095ULL);
-        if (page_end > page_start) {
-            size_t page_len = page_end - page_start;
-            void * p_vaddr = (char *)g_model_base + page_start;
+        if (compute_layer_cold_page_range(lb, cold_off_start, cold_off_end)) {
+            size_t page_len = (size_t)(cold_off_end - cold_off_start);
+            void * p_vaddr = (char *)g_model_base + cold_off_start;
             munlock(p_vaddr, page_len);
             int ret = madvise(p_vaddr, page_len, MADV_DONTNEED);
             if (layer_idx < 5 || layer_idx % 10 == 0 || layer_idx == g_max_layer_registered) {
-                IOURING_LOG("llama_iouring: [FINISH] L%02d madvise(offs=%zu, len=%.2fMB) -> ret=%d\n",
-                            layer_idx, (size_t)page_start, (double)page_len / (1024.0 * 1024.0), ret);
+                IOURING_LOG("llama_iouring: [FINISH] L%02d madvise(offs=%llu, len=%.2fMB) -> ret=%d\n",
+                            layer_idx, (unsigned long long)cold_off_start, (double)page_len / (1024.0 * 1024.0), ret);
             }
             if (g_normal_fd >= 0) {
-                posix_fadvise(g_normal_fd, (off_t)page_start, (off_t)page_len, POSIX_FADV_DONTNEED);
+                posix_fadvise(g_normal_fd, (off_t)cold_off_start, (off_t)page_len, POSIX_FADV_DONTNEED);
             }
         }
     }
@@ -2420,8 +2425,10 @@ if (s_dip_init == 0) {
 // ==============================================================================
 void llama_iouring_set_hot_cache(bool enabled, size_t hot_mb) {
     g_hot_cache_enabled = enabled;
-    if (hot_mb > 0) {
-        g_hot_cache_target_bytes = (uint64_t)hot_mb * 1024 * 1024;
+    if (!enabled) {
+        g_hot_cache_target_bytes = 0;
+    } else if (hot_mb > 0) {
+        g_hot_cache_target_bytes = (uint64_t)hot_mb * 1024ULL * 1024ULL;
     }
 }
 

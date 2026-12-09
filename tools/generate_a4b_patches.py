@@ -111,19 +111,37 @@ def build_gdn_replay_patch() -> str:
         // both banks of n_rs_seq records must fit in one S row
         on = on && (uint64_t) 2 * n_rs_seq * R <= (uint64_t) hparams.n_embd_s();
         bool any = false;
+        uint32_t n_rec_layers = 0;
+        bool uses_cpu = false;
         for (int i = 0; on && i < n_layer; i++) {
             if (filter && !filter(i)) { // same layer selection as the allocation below
                 continue;
             }
             any = true;
+            n_rec_layers++;
             if (!offload) {
+                uses_cpu = true;
                 on = allow_cpu;
                 continue;
             }
             ggml_backend_dev_t dev = model.dev_layer(i);
             ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
             const char * reg_name = reg ? ggml_backend_reg_name(reg) : nullptr;
+            if (reg_name && strcmp(reg_name, "CPU") == 0) {
+                uses_cpu = true;
+            }
             on = reg_name && (strcmp(reg_name, "SYCL") == 0 || (allow_cpu && strcmp(reg_name, "CPU") == 0));
+        }
+        const uint64_t plane_bytes = (uint64_t) n_rec_layers * (uint64_t) hparams.n_embd_s() * sizeof(float);
+        if (on && uses_cpu) {
+            const char * env_min_mb = getenv("LLAMA_GDN_REPLAY_MIN_PLANE_MB");
+            int min_mb_raw = (env_min_mb && env_min_mb[0]) ? atoi(env_min_mb) : 64;
+            const uint64_t min_plane_mb = (uint64_t) (min_mb_raw > 0 ? min_mb_raw : 0);
+            if (plane_bytes < min_plane_mb * 1024ULL * 1024ULL) {
+                on = false;
+                LLAMA_LOG_INFO("%s: GDN rollback by replay: skipped on CPU (plane %.1f MiB < %llu MiB threshold; keeps snapshot planes for small draft models)\\n",
+                        __func__, (double) plane_bytes / (1024.0 * 1024.0), (unsigned long long) min_plane_mb);
+            }
         }
         rpl   = on && any;
         rpl_R = rpl ? R : 0;
