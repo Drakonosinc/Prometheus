@@ -86,8 +86,8 @@ jobs:
           git init llama_iouring
           cd llama_iouring
           git remote add origin https://github.com/ggml-org/llama.cpp.git
-          git fetch --depth 1 origin 0afb805b1 || git fetch origin 0afb805b1
-          git checkout 0afb805b1
+          git fetch --depth 1 origin 0afb805b19e26c719a466145761faabad3af1a74 || git fetch origin 0afb805b19e26c719a466145761faabad3af1a74
+          git checkout 0afb805b19e26c719a466145761faabad3af1a74
 
       - name: Copy io_uring engine and apply integration patch cleanly
         run: |
